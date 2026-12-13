@@ -5,16 +5,7 @@ replication to maintain consistency across multiple replicas. The HonuDB is inte
 to store documents and vectors for AI/ML workloads.
 """
 
-##########################################################################
-## Module Info
-##########################################################################
+# The package version; keep it in step with the version in pyproject.toml.
+__version__ = "0.1.0"
 
-# Import the version number at the top level
-from .version import get_version, __version_info__
-
-
-##########################################################################
-## Package Version
-##########################################################################
-
-__version__ = get_version(short=True)
+__all__ = ["__version__"]

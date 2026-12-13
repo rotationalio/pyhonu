@@ -1,0 +1,80 @@
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14.0"]
+build-backend = "uv_build"
+
+[project]
+name = "honudb"
+version = "0.1.0"
+description = "Python driver and API client for the Honu replicated database."
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+authors = [{ name = "Rotational Labs", email = "support@rotational.io" }]
+maintainers = [{ name = "Rotational Labs", email = "support@rotational.io" }]
+requires-python = ">=3.12"
+keywords = ["honudb", "database driver", "replicated database", "api client"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Natural Language :: English",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Database :: Front-Ends",
+    "Topic :: Software Development",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    "httpx[http2]>=0.28",
+    "msgpack>=1.1",
+]
+
+[project.urls]
+Homepage = "https://honudb.dev"
+Documentation = "https://honudb.dev"
+Source = "https://github.com/rotationalio/pyhonu"
+Tracker = "https://github.com/rotationalio/pyhonu/issues"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "pytest-spec>=4.0",
+    "ruff>=0.17",
+]
+
+[tool.uv.build-backend]
+module-name = "honu"
+module-root = ""
+source-include = ["tests/**"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--verbose --spec --cov=honu --cov-report=xml --cov-report=term"
+spec_header_format = "{class_name} ({path})"
+filterwarnings = [
+    "once::UserWarning",
+    "once::DeprecationWarning",
+    "once::PendingDeprecationWarning",
+    "ignore::FutureWarning",
+]
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # flake8-bugbear
+    "UP",  # pyupgrade
+    "SIM", # flake8-simplify
+]
