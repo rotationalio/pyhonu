@@ -36,11 +36,18 @@
     "Xirogiannopoulos"
   ],
   "ignoreWords": [
+    "addext",
     "addopts",
+    "CAcreateserial",
+    "devcerts",
     "excinfo",
+    "extfile",
     "filterwarnings",
+    "genpkey",
     "hostport",
     "packb",
+    "paramgen",
+    "pkeyopt",
     "pyhonu",
     "pyproject",
     "pytest",

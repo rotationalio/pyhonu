@@ -1,0 +1,26 @@
+# A local HonuDB replica for developing pyhonu and running live tests against it.
+# See "Run a local HonuDB" in README.md.
+#
+# The image version is the HonuDB release that this version of pyhonu targets; set
+# HONU_VERSION to run another. The replica stores its data in tmp/honudb (ignored by
+# git), which scripts/devcerts.sh also writes its certificates to.
+#
+# The replica serves cleartext HTTP/2 by default. To serve TLS, set HONU_TLS_CHAIN_PATH
+# to the certificate chain that scripts/devcerts.sh generates, and set
+# HONU_TLS_VERIFY_CLIENTS=true to also require client certificates (mutual TLS).
+services:
+  honudb:
+    image: rotationalio/honu:${HONU_VERSION:-v0.6.0}
+    ports:
+      - "127.0.0.1:3264:3264"
+    environment:
+      HONU_PID: 1
+      HONU_REGION: localhost
+      HONU_MAINTENANCE: ${HONU_MAINTENANCE:-false}
+      HONU_LOG_LEVEL: ${HONU_LOG_LEVEL:-info}
+      HONU_CONSOLE_LOG: "true"
+      HONU_STORE_DATA_PATH: /data/honu.db
+      HONU_TLS_CHAIN_PATH: ${HONU_TLS_CHAIN_PATH:-}
+      HONU_TLS_VERIFY_CLIENTS: ${HONU_TLS_VERIFY_CLIENTS:-false}
+    volumes:
+      - ./tmp/honudb:/data
