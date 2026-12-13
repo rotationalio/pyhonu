@@ -11,8 +11,9 @@ means. The port defaults to 3264, the default port of the Honu server. The usern
 password, and database are parsed and kept, but are not used until the client
 authenticates with the database.
 
-The tlsmode option configures TLS (see TLSMode) and defaults to prefer. Option names
-are case-insensitive.
+The tlsmode option configures TLS (see TLSMode) and defaults to prefer. The timeout
+option, a duration such as 30s, limits the time of each request; by default there is
+no timeout. Option names are case-insensitive.
 """
 
 import re
@@ -21,11 +22,12 @@ import ipaddress
 
 from enum import StrEnum
 from types import MappingProxyType
+from fractions import Fraction
 from dataclasses import field, dataclass
 from urllib.parse import quote, unquote, urlsplit, parse_qsl, urlencode
 from collections.abc import Mapping
 
-from .exceptions import InvalidDSN, UnknownDriver, InvalidTLSMode
+from .exceptions import InvalidDSN, UnknownDriver, InvalidTimeout, InvalidTLSMode
 
 __all__ = ["DEFAULT_PORT", "DSN", "TLSMode", "parse_dsn"]
 
@@ -37,10 +39,32 @@ PROVIDERS = frozenset(("honu", "honudb"))
 
 # The names of the DSN options.
 OPTION_TLS_MODE = "tlsmode"
+OPTION_TIMEOUT = "timeout"
 
 # The characters allowed in a hostname or IPv4 address, as in Go's url.Parse: the
 # unreserved and sub-delimiter characters of RFC 3986, and percent escapes.
 HOST_PATTERN = re.compile(r"[A-Za-z0-9\-._~!$&'()*+,;=%]+")
+
+# The units of a duration, in seconds, as in Go's time.ParseDuration. The micro sign
+# (U+00B5) and the Greek letter mu (U+03BC) are both accepted for microseconds.
+DURATION_UNITS: Mapping[str, Fraction] = MappingProxyType(
+    {
+        "ns": Fraction(1, 1_000_000_000),
+        "us": Fraction(1, 1_000_000),
+        "\u00b5s": Fraction(1, 1_000_000),
+        "\u03bcs": Fraction(1, 1_000_000),
+        "ms": Fraction(1, 1_000),
+        "s": Fraction(1),
+        "m": Fraction(60),
+        "h": Fraction(3600),
+    }
+)
+
+# One part of a duration: a number with an optional fraction, and its unit.
+DURATION_PART = re.compile(r"([0-9]*)(?:\.([0-9]*))?([^0-9.]*)")
+
+# The longest duration Go can represent: 2^63-1 nanoseconds, about 292 years.
+MAX_DURATION_NS = 2**63 - 1
 
 
 class TLSMode(StrEnum):
@@ -99,6 +123,7 @@ class DSN:
     password: str | None = field(default=None, repr=False)
     database: str = ""
     tls_mode: TLSMode = DEFAULT_TLS_MODE
+    timeout: float | None = None
     options: Mapping[str, str] = field(
         default_factory=lambda: MappingProxyType({}), hash=False
     )
@@ -153,8 +178,9 @@ def parse_dsn(dsn: str) -> DSN:
     Parses a DSN for a Honu replica.
 
     Raises InvalidDSN if the DSN cannot be parsed or is not for a Honu replica,
-    UnknownDriver if it names a driver, and InvalidTLSMode if its tlsmode is not one
-    of the TLS modes. The messages never include the password of the DSN.
+    UnknownDriver if it names a driver, InvalidTLSMode if its tlsmode is not one of
+    the TLS modes, and InvalidTimeout if its timeout is not a duration that is not
+    negative. The messages never include the password of the DSN.
     """
     # urlsplit strips surrounding spaces and removes tabs and newlines, which Go's
     # url.Parse rejects, so reject them before splitting.
@@ -182,6 +208,10 @@ def parse_dsn(dsn: str) -> DSN:
     if (value := find_option(options, OPTION_TLS_MODE)) is not None:
         tls_mode = TLSMode.parse(value)
 
+    timeout = None
+    if (value := find_option(options, OPTION_TIMEOUT)) is not None:
+        timeout = parse_timeout(value)
+
     return DSN(
         host=host,
         port=port or DEFAULT_PORT,
@@ -189,6 +219,7 @@ def parse_dsn(dsn: str) -> DSN:
         password=password,
         database=unquote(parts.path.removeprefix("/")),
         tls_mode=tls_mode,
+        timeout=timeout,
         options=MappingProxyType(options),
     )
 
@@ -277,6 +308,59 @@ def find_option(options: Mapping[str, str], key: str) -> str | None:
         if name.casefold() == folded:
             return value
     return None
+
+
+def parse_timeout(value: str) -> float | None:
+    """
+    Parses the value of the timeout option, a duration such as 30s or 1m30s, and
+    returns it in seconds. A zero duration means no timeout and returns None.
+    """
+    seconds = parse_duration(value)
+    if seconds is None or seconds < 0:
+        raise InvalidTimeout(f"{InvalidTimeout.default_message}: {quoted(value)}")
+    return seconds or None
+
+
+def parse_duration(value: str) -> float | None:
+    """
+    Parses a duration as Go's time.ParseDuration does and returns it in seconds, or
+    None if it is not a duration.
+
+    A duration is an optional sign and one or more numbers, each with an optional
+    fraction and a unit: ns, us (or \u00b5s), ms, s, m, or h, such as 300ms, 1.5h, or
+    -2h45m. The only duration without a unit is 0.
+    """
+    sign, rest = 1, value
+    if rest[:1] in ("+", "-"):
+        sign, rest = (-1 if rest[0] == "-" else 1), rest[1:]
+
+    if rest == "0":
+        return 0.0
+    if not rest:
+        return None
+
+    total = Fraction(0)
+    pos = 0
+    while pos < len(rest):
+        part = DURATION_PART.match(rest, pos)
+        assert part is not None  # every group is optional, so the pattern matches
+        whole, fraction, unit = part.groups()
+        if not whole and not fraction:
+            return None
+        if unit not in DURATION_UNITS:
+            return None
+
+        number = Fraction(int(whole or "0"))
+        if fraction:
+            number += Fraction(int(fraction), 10 ** len(fraction))
+        total += number * DURATION_UNITS[unit]
+        pos = part.end()
+
+    # Go truncates to whole nanoseconds and rejects what does not fit in 63 bits.
+    nanoseconds = int(total * 1_000_000_000)
+    if nanoseconds > MAX_DURATION_NS:
+        return None
+    return sign * nanoseconds / 1_000_000_000
 
 
 def quoted(value: str) -> str:

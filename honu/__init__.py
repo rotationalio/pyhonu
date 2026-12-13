@@ -5,6 +5,7 @@ replication to maintain consistency across multiple replicas. The HonuDB is inte
 to store documents and vectors for AI/ML workloads.
 """
 
+from .dsn import DSN, TLSMode, parse_dsn
 from .exceptions import (
     Deleted,
     APIError,
@@ -32,6 +33,7 @@ __all__ = [
     "APIError",
     "ConfigurationError",
     "Deleted",
+    "DSN",
     "ErrorDetail",
     "HonuError",
     "InvalidDSN",
@@ -41,6 +43,8 @@ __all__ = [
     "NotFound",
     "ServiceUnavailable",
     "TLSDisabled",
+    "TLSMode",
     "UnknownDriver",
     "VersionMismatch",
+    "parse_dsn",
 ]

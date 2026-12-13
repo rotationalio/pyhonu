@@ -8,8 +8,10 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from honu.dsn import DSN, DEFAULT_PORT, TLSMode, parse_dsn
-from honu.exceptions import InvalidDSN, UnknownDriver, InvalidTLSMode
+import honu
+
+from honu.dsn import DSN, DEFAULT_PORT, TLSMode, parse_dsn, parse_duration
+from honu.exceptions import InvalidDSN, UnknownDriver, InvalidTimeout, InvalidTLSMode
 
 
 @pytest.mark.parametrize(
@@ -363,5 +365,110 @@ def test_dsn_defaults():
     assert dsn.username is None
     assert dsn.password is None
     assert dsn.database == ""
+    assert dsn.timeout is None
     assert dict(dsn.options) == {}
     assert dsn.endpoint == "https://localhost:3264"
+
+
+@pytest.mark.parametrize(
+    "uri,timeout",
+    [
+        pytest.param("honu://localhost", None, id="Default"),
+        pytest.param("honu://localhost?timeout=30s", 30.0, id="DSN"),
+        pytest.param("honu://localhost?timeout=1m30s", 90.0, id="DSNCompound"),
+        pytest.param("honu://localhost?timeout=0s", None, id="DSNZero"),
+        pytest.param("honu://localhost?TIMEOUT=10s", 10.0, id="DSNUpperCase"),
+        pytest.param("honu://localhost?timeout=0", None, id="DSNBareZero"),
+        pytest.param("honu://localhost?timeout=250ms", 0.25, id="DSNMilliseconds"),
+        pytest.param("honu://localhost?timeout=-0s", None, id="DSNNegativeZero"),
+        pytest.param(
+            "honu://localhost?timeout=5s&timeout=10s", 5.0, id="DSNFirstValueWins"
+        ),
+    ],
+)
+def test_timeout(uri: str, timeout: float | None):
+    assert parse_dsn(uri).timeout == timeout
+
+
+@pytest.mark.parametrize(
+    "uri,raw",
+    [
+        pytest.param("honu://localhost?timeout=soon", "soon", id="DSNNotADuration"),
+        pytest.param("honu://localhost?timeout=30", "30", id="DSNNoUnit"),
+        pytest.param("honu://localhost?timeout=-1s", "-1s", id="DSNNegative"),
+        pytest.param("honu://localhost?timeout=", "", id="DSNEmpty"),
+        pytest.param("honu://localhost?timeout=%2030s", " 30s", id="DSNSpace"),
+    ],
+)
+def test_timeout_invalid(uri: str, raw: str):
+    with pytest.raises(InvalidTimeout) as excinfo:
+        parse_dsn(uri)
+    assert str(excinfo.value) == f'{InvalidTimeout.default_message}: "{raw}"'
+
+
+# Cases from the tests of Go's time.ParseDuration.
+@pytest.mark.parametrize(
+    "value,seconds",
+    [
+        pytest.param("0", 0.0, id="zero"),
+        pytest.param("+0", 0.0, id="plus-zero"),
+        pytest.param("-0", 0.0, id="minus-zero"),
+        pytest.param("5s", 5.0, id="seconds"),
+        pytest.param("+5s", 5.0, id="plus"),
+        pytest.param("-5s", -5.0, id="minus"),
+        pytest.param("5.6s", 5.6, id="fraction"),
+        pytest.param("5.s", 5.0, id="trailing-point"),
+        pytest.param(".5s", 0.5, id="leading-point"),
+        pytest.param("1.004s", 1.004, id="small-fraction"),
+        pytest.param("100.00100s", 100.001, id="padded-fraction"),
+        pytest.param("10ns", 10e-9, id="nanoseconds"),
+        pytest.param("11us", 11e-6, id="microseconds"),
+        pytest.param("12\u00b5s", 12e-6, id="micro-sign"),
+        pytest.param("12\u03bcs", 12e-6, id="mu"),
+        pytest.param("13ms", 0.013, id="milliseconds"),
+        pytest.param("15m", 900.0, id="minutes"),
+        pytest.param("16h", 57600.0, id="hours"),
+        pytest.param("3h30m", 12600.0, id="compound"),
+        pytest.param("10.5s4m", 250.5, id="compound-fraction"),
+        pytest.param("-2m3.4s", -123.4, id="compound-minus"),
+        pytest.param("1h2m3s4ms5us6ns", 3723.004005006, id="all-units"),
+        pytest.param("39h9m14.425s", 140_954.425, id="long"),
+        pytest.param("0.100000000000000000000h", 360.0, id="many-digits"),
+        pytest.param("1.0000000001ns", 1e-9, id="truncated"),
+        pytest.param("9223372036854775807ns", 9_223_372_036.854775807, id="max"),
+    ],
+)
+def test_parse_duration(value: str, seconds: float):
+    assert parse_duration(value) == pytest.approx(seconds, rel=1e-15, abs=0)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("3", id="no-unit"),
+        pytest.param("-", id="sign-only"),
+        pytest.param("s", id="unit-only"),
+        pytest.param(".", id="point-only"),
+        pytest.param("-.", id="sign-point"),
+        pytest.param(".s", id="point-unit"),
+        pytest.param("+.s", id="sign-point-unit"),
+        pytest.param("1d", id="unknown-unit"),
+        pytest.param("1s2", id="trailing-number"),
+        pytest.param("1.2.3s", id="two-points"),
+        pytest.param(" 1s", id="space"),
+        pytest.param("\u0661s", id="non-ascii-digit"),
+        pytest.param("9223372036854775808ns", id="overflow"),
+        pytest.param("3000000h", id="overflow-hours"),
+    ],
+)
+def test_parse_duration_invalid(value: str):
+    assert parse_duration(value) is None
+
+
+def test_exports():
+    assert honu.DSN is DSN
+    assert honu.TLSMode is TLSMode
+    assert honu.parse_dsn is parse_dsn
+    for name in ("DSN", "TLSMode", "parse_dsn"):
+        assert name in honu.__all__
