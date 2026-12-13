@@ -45,6 +45,7 @@ dev = [
     "pytest>=8.3",
     "pytest-cov>=6.0",
     "pytest-spec>=4.0",
+    "ruff>=0.17",
 ]
 
 [tool.uv.build-backend]
@@ -61,4 +62,19 @@ filterwarnings = [
     "once::DeprecationWarning",
     "once::PendingDeprecationWarning",
     "ignore::FutureWarning",
+]
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # flake8-bugbear
+    "UP",  # pyupgrade
+    "SIM", # flake8-simplify
 ]
