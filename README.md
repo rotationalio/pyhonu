@@ -2,6 +2,35 @@
 
 **Python driver and API client for the Honu replicated database.**
 
+## Usage
+
+Connect to a Honu replica with the same DSN as the Go client:
+
+```
+honu://[username[:password]@]host[:port][/db][?tlsmode=mode&timeout=duration]
+```
+
+The port defaults to 3264. `tlsmode` is `disable`, `prefer` (the default), `require`, `verify`, or `mutual`, and `timeout` limits each request, such as `30s`; by default requests have no timeout.
+
+```python
+import honu
+
+with honu.Client("honu://localhost?tlsmode=disable") as client:
+    # Wait up to 5 minutes for the replica to be ready, then check its status
+    client.wait_for_ready()
+    print(client.status())
+```
+
+`honu.AsyncClient` has the same methods for asyncio code:
+
+```python
+async with honu.AsyncClient("honu://localhost?tlsmode=disable") as client:
+    await client.wait_for_ready()
+    print(await client.status())
+```
+
+Every exception the client raises subclasses `honu.HonuError`. A reply that is not 2xx raises a `honu.APIError`, such as `honu.NotFound` for 404, and a replica that cannot be reached raises `honu.RequestFailed`, whose `error` attribute is the underlying httpx exception.
+
 ## Development
 
 pyhonu supports Python 3.12 and later, and uses [uv](https://docs.astral.sh/uv/) to manage its environment and build the package.

@@ -10,6 +10,8 @@
     "uv.lock"
   ],
   "words": [
+    "anyio",
+    "asyncio",
     "basedpyright",
     "Bengfort",
     "Bilbro",
@@ -53,6 +55,8 @@
     "pyhonu",
     "pyproject",
     "pytest",
+    "pytestmark",
+    "pythonpath",
     "rtnl",
     "testpaths",
     "unpackb",

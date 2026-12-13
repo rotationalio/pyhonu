@@ -13,3 +13,11 @@ def test_version():
     comes from pyproject.toml, so the two cannot drift apart.
     """
     assert honu.__version__ == version("honudb")
+
+
+def test_client_exports():
+    assert honu.Client is honu.client.Client
+    assert honu.AsyncClient is honu.client.AsyncClient
+    assert honu.StatusReply is honu.api.StatusReply
+    for name in ("Client", "AsyncClient", "StatusReply"):
+        assert name in honu.__all__

@@ -5,7 +5,9 @@ replication to maintain consistency across multiple replicas. The HonuDB is inte
 to store documents and vectors for AI/ML workloads.
 """
 
+from .api import StatusReply
 from .dsn import DSN, TLSMode, parse_dsn
+from .client import Client, AsyncClient
 from .exceptions import (
     Deleted,
     APIError,
@@ -37,6 +39,8 @@ __all__ = [
     "__version__",
     "AlreadyExists",
     "APIError",
+    "AsyncClient",
+    "Client",
     "ClientClosed",
     "ConfigurationError",
     "Deleted",
@@ -53,6 +57,7 @@ __all__ = [
     "RequestFailed",
     "RequestTimeout",
     "ServiceUnavailable",
+    "StatusReply",
     "TLSDisabled",
     "TLSMode",
     "UnexpectedContentType",

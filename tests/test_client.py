@@ -5,77 +5,33 @@ Test the blocking client against a mocked transport.
 import math
 import logging
 
-from collections.abc import Iterable
-
 import httpx
 import pytest
 
-import honu.client
+from mocks import (
+    DSN,
+    STATUS,
+    MAINTENANCE,
+    STATUS_ERRORS,
+    READY_TIMEOUTS,
+    REQUEST_ERRORS,
+    Replies,
+    FakeClock,
+    ReplyFactory,
+)
 
 from honu.api import StatusReply
 from honu.dsn import TLSMode, parse_dsn
 from honu.client import Client
 from honu.request import user_agent
 from honu.exceptions import (
-    APIError,
-    NotFound,
     NotReady,
     InvalidDSN,
     ClientClosed,
-    InvalidReply,
     RequestFailed,
     InvalidTimeout,
-    RequestTimeout,
     ServiceUnavailable,
 )
-
-DSN = "honu://localhost?tlsmode=disable"
-STATUS = {"status": "ok", "uptime": "8.4s", "version": "0.6.0"}
-MAINTENANCE = {"status": "maintenance", "uptime": "1s", "version": "0.6.0"}
-
-
-class FakeClock:
-    """
-    Replaces the clock and sleep of wait_for_ready, so that sleeping advances the
-    clock without waiting.
-    """
-
-    def __init__(self) -> None:
-        self.now = 1000.0
-        self.sleeps: list[float] = []
-
-    def monotonic(self) -> float:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.sleeps.append(seconds)
-        self.now += seconds
-
-
-@pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
-    clock = FakeClock()
-    monkeypatch.setattr(honu.client, "monotonic", clock.monotonic)
-    monkeypatch.setattr(honu.client, "sleep", clock.sleep)
-    return clock
-
-
-class Replies:
-    """
-    A handler for httpx.MockTransport that replies with each response in turn, or
-    raises each exception, and records the requests it receives.
-    """
-
-    def __init__(self, responses: Iterable[httpx.Response | Exception]) -> None:
-        self.queue = iter(responses)
-        self.requests: list[httpx.Request] = []
-
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(request)
-        reply = next(self.queue)
-        if isinstance(reply, Exception):
-            raise reply
-        return reply
 
 
 def mock_client(handler: Replies, dsn: str = DSN, **kwargs: float | None) -> Client:
@@ -214,71 +170,15 @@ def test_status_maintenance():
         assert client.status() == StatusReply(**MAINTENANCE)
 
 
-@pytest.mark.parametrize(
-    "response,cls,message",
-    [
-        pytest.param(
-            httpx.Response(404, json={"success": False, "error": "no status here"}),
-            NotFound,
-            "[404] no status here",
-            id="not-found",
-        ),
-        pytest.param(
-            httpx.Response(500, text="internal error"),
-            APIError,
-            "[500] Internal Server Error",
-            id="server-error",
-        ),
-        pytest.param(
-            httpx.Response(200, text="ok"),
-            InvalidReply,
-            None,
-            id="not-json",
-        ),
-        pytest.param(
-            httpx.Response(503, text="maintenance"),
-            InvalidReply,
-            None,
-            id="maintenance-not-json",
-        ),
-    ],
-)
-def test_status_error(response: httpx.Response, cls: type[Exception], message: str):
-    with mock_client(Replies([response])) as client, pytest.raises(cls) as excinfo:
+@pytest.mark.parametrize("reply,cls,message", STATUS_ERRORS)
+def test_status_error(reply: ReplyFactory, cls: type[Exception], message: str | None):
+    with mock_client(Replies([reply()])) as client, pytest.raises(cls) as excinfo:
         client.status()
     if message is not None:
         assert str(excinfo.value) == message
 
 
-@pytest.mark.parametrize(
-    "error,cls,message",
-    [
-        pytest.param(
-            httpx.ConnectError("connection refused"),
-            RequestFailed,
-            "could not execute request: connection refused",
-            id="connect",
-        ),
-        pytest.param(
-            httpx.RemoteProtocolError("server disconnected"),
-            RequestFailed,
-            "could not execute request: server disconnected",
-            id="protocol",
-        ),
-        pytest.param(
-            httpx.ReadTimeout("timed out"),
-            RequestTimeout,
-            "the request timed out: timed out",
-            id="read-timeout",
-        ),
-        pytest.param(
-            httpx.ConnectTimeout(""),
-            RequestTimeout,
-            "the request timed out: ConnectTimeout",
-            id="connect-timeout-no-message",
-        ),
-    ],
-)
+@pytest.mark.parametrize("error,cls,message", REQUEST_ERRORS)
 def test_status_request_failed(
     error: httpx.TransportError, cls: type[RequestFailed], message: str
 ):
@@ -372,14 +272,7 @@ def test_wait_for_ready_zero_timeout(clock: FakeClock):
     assert clock.sleeps == []
 
 
-@pytest.mark.parametrize(
-    "timeout,expected",
-    [
-        pytest.param(None, 300.0, id="no-client-timeout"),
-        pytest.param(2.0, 2.0, id="client-timeout-shorter"),
-        pytest.param(600.0, 300.0, id="client-timeout-longer"),
-    ],
-)
+@pytest.mark.parametrize("timeout,expected", READY_TIMEOUTS)
 def test_wait_for_ready_request_timeout(
     clock: FakeClock, timeout: float | None, expected: float
 ):
