@@ -5,7 +5,42 @@ replication to maintain consistency across multiple replicas. The HonuDB is inte
 to store documents and vectors for AI/ML workloads.
 """
 
+from .exceptions import (
+    AlreadyExists,
+    APIError,
+    ConfigurationError,
+    Deleted,
+    ErrorDetail,
+    HonuError,
+    InvalidDSN,
+    InvalidTimeout,
+    InvalidTLSMode,
+    MutualTLSCertificate,
+    NotFound,
+    ServiceUnavailable,
+    TLSDisabled,
+    UnknownDriver,
+    VersionMismatch,
+)
+
 # The package version; keep it in step with the version in pyproject.toml.
 __version__ = "0.1.0"
 
-__all__ = ["__version__"]
+__all__ = [
+    "__version__",
+    "AlreadyExists",
+    "APIError",
+    "ConfigurationError",
+    "Deleted",
+    "ErrorDetail",
+    "HonuError",
+    "InvalidDSN",
+    "InvalidTimeout",
+    "InvalidTLSMode",
+    "MutualTLSCertificate",
+    "NotFound",
+    "ServiceUnavailable",
+    "TLSDisabled",
+    "UnknownDriver",
+    "VersionMismatch",
+]

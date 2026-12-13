@@ -17,6 +17,9 @@ uv run pytest
 uv run ruff check .
 uv run ruff format .
 
+# Check the types
+uv run basedpyright
+
 # Build the source distribution and wheel into dist/
 uv build
 ```

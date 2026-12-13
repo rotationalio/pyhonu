@@ -42,6 +42,7 @@ Tracker = "https://github.com/rotationalio/pyhonu/issues"
 
 [dependency-groups]
 dev = [
+    "basedpyright>=1.40.2",
     "pytest>=8.3",
     "pytest-cov>=6.0",
     "pytest-spec>=4.0",
@@ -64,6 +65,13 @@ filterwarnings = [
     "ignore::FutureWarning",
 ]
 
+[tool.basedpyright]
+# Check against the environment that uv sync creates, whatever interpreter the
+# editor or shell would otherwise pick.
+venvPath = "."
+venv = ".venv"
+typeCheckingMode = "standard"
+
 [tool.ruff]
 line-length = 88
 target-version = "py312"
@@ -76,5 +84,10 @@ select = [
     "I",   # isort
     "B",   # flake8-bugbear
     "UP",  # pyupgrade
+    "ANN", # flake8-annotations: type hints on every function
     "SIM", # flake8-simplify
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# Test functions return nothing, so they may leave out "-> None".
+"tests/**" = ["ANN201"]

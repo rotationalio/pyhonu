@@ -1,0 +1,318 @@
+"""
+Exceptions raised by the honu client.
+
+Every exception subclasses HonuError, so ``except honu.HonuError`` catches anything the
+client raises. Configuration errors (a bad DSN or TLS settings) also subclass
+ValueError, and the not found errors also subclass LookupError.
+
+A reply from the server that is not 2xx raises an APIError, or the subclass for its
+status code, so callers can tell not found (404), deleted (410), already exists (409),
+version mismatch (412), and service unavailable (503) apart. The messages and the
+``[code] message`` format match the Go client in rotationalio/honu (pkg/client).
+"""
+
+import json
+from collections.abc import Iterable
+from dataclasses import dataclass
+from http import HTTPStatus
+
+import msgpack
+
+__all__ = [
+    "AlreadyExists",
+    "APIError",
+    "ConfigurationError",
+    "Deleted",
+    "ErrorDetail",
+    "HonuError",
+    "InvalidDSN",
+    "InvalidTimeout",
+    "InvalidTLSMode",
+    "MutualTLSCertificate",
+    "NotFound",
+    "ServiceUnavailable",
+    "TLSDisabled",
+    "UnknownDriver",
+    "VersionMismatch",
+]
+
+
+##########################################################################
+## Base Exception
+##########################################################################
+
+
+class HonuError(Exception):
+    """
+    The base class of every exception raised by the honu client. Each subclass has a
+    default message, which a different message passed to the exception replaces.
+    """
+
+    default_message: str = "the honu client encountered an error"
+
+    def __init__(self, message: str | None = None) -> None:
+        self.message = message if message is not None else self.default_message
+        super().__init__(self.message)
+
+
+##########################################################################
+## Configuration Errors
+##########################################################################
+
+
+class ConfigurationError(HonuError, ValueError):
+    """
+    The client cannot be created because its DSN or keyword arguments are invalid.
+    """
+
+    default_message = "the client configuration is invalid"
+
+
+class InvalidDSN(ConfigurationError):
+    """
+    The DSN cannot be parsed.
+    """
+
+    default_message = (
+        "the dsn must be formatted as "
+        "honu://[username[:password]@]host[:port][/db][?tlsmode=mode]"
+    )
+
+
+class UnknownDriver(InvalidDSN):
+    """
+    The DSN names a driver (as in honu+driver://) that the client does not support.
+    """
+
+    default_message = "the dsn specifies a driver that the client does not support"
+
+
+class InvalidTLSMode(ConfigurationError):
+    """
+    The tlsmode is not one of disable, prefer, require, verify, or mutual.
+    """
+
+    default_message = (
+        "tlsmode must be one of disable, prefer, require, verify, or mutual"
+    )
+
+
+class InvalidTimeout(ConfigurationError):
+    """
+    The timeout is not a duration, or it is negative.
+    """
+
+    default_message = "timeout must be a duration that is not negative, such as 30s"
+
+
+class TLSDisabled(ConfigurationError):
+    """
+    TLS settings were given with tlsmode=disable.
+    """
+
+    default_message = "TLS options cannot be used with tlsmode=disable"
+
+
+class MutualTLSCertificate(ConfigurationError):
+    """
+    tlsmode=mutual was given without a client certificate.
+    """
+
+    default_message = "tlsmode=mutual requires a client certificate"
+
+
+##########################################################################
+## API Errors
+##########################################################################
+
+
+@dataclass(frozen=True)
+class ErrorDetail:
+    """
+    One entry of the error details in a reply, such as a field that failed
+    validation.
+    """
+
+    field: str
+    error: str
+
+
+class APIError(HonuError):
+    """
+    The server replied with a status code that is not 2xx.
+
+    The subclasses set the status code for the errors that callers commonly need to
+    handle; any other status code raises an APIError with that code. If the reply
+    has no error message, the message is the standard text for the status code.
+    """
+
+    status_code: int | None = None
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        status_code: int | None = None,
+        details: Iterable[ErrorDetail] = (),
+    ) -> None:
+        if status_code is None:
+            status_code = type(self).status_code
+        if status_code is None:
+            raise TypeError(f"{type(self).__name__} requires a status_code")
+
+        self.status_code = status_code
+        self.details = tuple(details)
+        super().__init__(message or status_text(status_code))
+
+    def __str__(self) -> str:
+        return f"[{self.status_code}] {self.message}"
+
+
+class NotFound(APIError, LookupError):
+    """
+    The resource does not exist (404).
+    """
+
+    status_code = 404
+
+
+class Deleted(NotFound):
+    """
+    The resource existed but has been deleted (410). ``except NotFound`` also catches
+    this error; catch Deleted first to tell a deleted resource from one that was
+    never stored.
+    """
+
+    status_code = 410
+
+
+class AlreadyExists(APIError):
+    """
+    The resource cannot be created because it already exists (409).
+    """
+
+    status_code = 409
+
+
+class VersionMismatch(APIError):
+    """
+    The resource was not changed because its version is not the expected version
+    (412).
+    """
+
+    status_code = 412
+
+
+class ServiceUnavailable(APIError):
+    """
+    The server cannot handle the request right now, for example because it is in
+    maintenance mode (503).
+    """
+
+    status_code = 503
+
+
+def status_text(status_code: int) -> str:
+    """
+    Returns the standard text for an HTTP status code, such as "Not Found" for 404,
+    or "Unknown Status" for a code that has none.
+    """
+    try:
+        return HTTPStatus(status_code).phrase
+    except ValueError:
+        return "Unknown Status"
+
+
+##########################################################################
+## Error Replies
+##########################################################################
+
+# The API errors that have their own class, by status code.
+STATUS_ERRORS: dict[int, type[APIError]] = {
+    cls.status_code: cls
+    for cls in (NotFound, Deleted, AlreadyExists, VersionMismatch, ServiceUnavailable)
+    if cls.status_code is not None
+}
+
+# The formats of error replies that the client can decode, by media type.
+JSON = "application/json"
+MSGPACK = "application/msgpack"
+REPLY_FORMATS = frozenset((JSON, MSGPACK))
+
+
+def error_from_reply(
+    status_code: int, content: bytes, content_type: str | None
+) -> APIError:
+    """
+    Returns the exception for a reply from the server that is not 2xx: the APIError
+    subclass for its status code, or an APIError for any other code.
+
+    The message and details come from the server's error reply, which has the fields
+    ``success``, ``error``, and ``errors`` (a list of ``field`` and ``error`` pairs)
+    in JSON or msgpack. As in the Go client, a reply without a Content-Type is read
+    as JSON, and if the reply is empty, is in another format, cannot be decoded, or
+    has no error message, the message is the standard text for the status code and
+    the reply's details are ignored. Error replies in lani are not decoded yet, so
+    they also get the standard text.
+    """
+    cls = STATUS_ERRORS.get(status_code, APIError)
+    message, details = None, ()
+
+    media_type = reply_format(content_type)
+    if content and media_type is not None:
+        message, details = parse_reply(content, media_type)
+
+    if not message:
+        return cls(status_code=status_code)
+    return cls(message, status_code=status_code, details=details)
+
+
+def reply_format(content_type: str | None) -> str | None:
+    """
+    Returns the media type of a reply's Content-Type if the client can decode error
+    replies in it (JSON or msgpack), or None if it cannot. As in the Go client, a
+    missing or blank Content-Type is JSON, and parameters such as charset and the
+    case of the media type are ignored.
+    """
+    if content_type is None or not content_type.strip():
+        return JSON
+
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    return media_type if media_type in REPLY_FORMATS else None
+
+
+def parse_reply(
+    content: bytes, media_type: str
+) -> tuple[str | None, tuple[ErrorDetail, ...]]:
+    """
+    Returns the error message and the error details of an error reply in JSON or
+    msgpack, or no message if the reply cannot be decoded or has no error message.
+    Details that are not maps with a string field and error are skipped.
+    """
+    try:
+        if media_type == MSGPACK:
+            reply = msgpack.unpackb(content, raw=False)
+        else:
+            reply = json.loads(content)
+    except ValueError:
+        # Malformed JSON or msgpack, and text that is not UTF-8, all raise ValueError.
+        return None, ()
+
+    if not isinstance(reply, dict):
+        return None, ()
+
+    message = reply.get("error")
+    if not isinstance(message, str) or not message:
+        return None, ()
+
+    details: list[ErrorDetail] = []
+    errors = reply.get("errors")
+    if isinstance(errors, list):
+        for detail in errors:
+            if not isinstance(detail, dict):
+                continue
+            field, error = detail.get("field"), detail.get("error")
+            if isinstance(field, str) and isinstance(error, str):
+                details.append(ErrorDetail(field=field, error=error))
+
+    return message, tuple(details)
