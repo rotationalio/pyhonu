@@ -4,31 +4,32 @@ Test the exceptions raised by the honu client.
 
 import json
 
-import msgpack
 import pytest
+import msgpack
 
 import honu
+
 from honu.exceptions import (
     JSON,
     MSGPACK,
-    AlreadyExists,
-    APIError,
-    ConfigurationError,
     Deleted,
-    ErrorDetail,
+    APIError,
+    NotFound,
     HonuError,
     InvalidDSN,
+    ErrorDetail,
+    TLSDisabled,
+    AlreadyExists,
+    UnknownDriver,
     InvalidTimeout,
     InvalidTLSMode,
-    MutualTLSCertificate,
-    NotFound,
-    ServiceUnavailable,
-    TLSDisabled,
-    UnknownDriver,
     VersionMismatch,
-    error_from_reply,
-    reply_format,
+    ConfigurationError,
+    ServiceUnavailable,
+    MutualTLSCertificate,
     status_text,
+    reply_format,
+    error_from_reply,
 )
 
 CONFIGURATION_ERRORS = [

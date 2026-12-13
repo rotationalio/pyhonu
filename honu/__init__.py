@@ -5,22 +5,23 @@ replication to maintain consistency across multiple replicas. The HonuDB is inte
 to store documents and vectors for AI/ML workloads.
 """
 
+from .dsn import DSN, TLSMode, parse_dsn
 from .exceptions import (
-    AlreadyExists,
-    APIError,
-    ConfigurationError,
     Deleted,
-    ErrorDetail,
+    APIError,
+    NotFound,
     HonuError,
     InvalidDSN,
+    ErrorDetail,
+    TLSDisabled,
+    AlreadyExists,
+    UnknownDriver,
     InvalidTimeout,
     InvalidTLSMode,
-    MutualTLSCertificate,
-    NotFound,
-    ServiceUnavailable,
-    TLSDisabled,
-    UnknownDriver,
     VersionMismatch,
+    ConfigurationError,
+    ServiceUnavailable,
+    MutualTLSCertificate,
 )
 
 # The package version; keep it in step with the version in pyproject.toml.
@@ -32,6 +33,7 @@ __all__ = [
     "APIError",
     "ConfigurationError",
     "Deleted",
+    "DSN",
     "ErrorDetail",
     "HonuError",
     "InvalidDSN",
@@ -41,6 +43,8 @@ __all__ = [
     "NotFound",
     "ServiceUnavailable",
     "TLSDisabled",
+    "TLSMode",
     "UnknownDriver",
     "VersionMismatch",
+    "parse_dsn",
 ]
