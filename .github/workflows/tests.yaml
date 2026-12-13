@@ -15,7 +15,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
           enable-cache: true
@@ -28,6 +28,21 @@ jobs:
 
       - name: Check Formatting
         run: uv run ruff format --check .
+
+  spelling:
+    name: Spell Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Check Spelling
+        uses: streetsidesoftware/cspell-action@v10
+        with:
+          files: "**"
+          incremental_files_only: false
+          check_dot_files: "true"
+          config: cspell.json
 
   pytest:
     name: Unit Tests
