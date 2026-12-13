@@ -6,21 +6,21 @@ to store documents and vectors for AI/ML workloads.
 """
 
 from .exceptions import (
-    AlreadyExists,
-    APIError,
-    ConfigurationError,
     Deleted,
-    ErrorDetail,
+    APIError,
+    NotFound,
     HonuError,
     InvalidDSN,
+    ErrorDetail,
+    TLSDisabled,
+    AlreadyExists,
+    UnknownDriver,
     InvalidTimeout,
     InvalidTLSMode,
-    MutualTLSCertificate,
-    NotFound,
-    ServiceUnavailable,
-    TLSDisabled,
-    UnknownDriver,
     VersionMismatch,
+    ConfigurationError,
+    ServiceUnavailable,
+    MutualTLSCertificate,
 )
 
 # The package version; keep it in step with the version in pyproject.toml.

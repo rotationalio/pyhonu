@@ -88,6 +88,12 @@ select = [
     "SIM", # flake8-simplify
 ]
 
+[tool.ruff.lint.isort]
+# Sort imports by length rather than alphabetically, and put a blank line
+# between the "import x" and "from x import y" lines of each section.
+length-sort = true
+lines-between-types = 1
+
 [tool.ruff.lint.per-file-ignores]
 # Test functions return nothing, so they may leave out "-> None".
 "tests/**" = ["ANN201"]

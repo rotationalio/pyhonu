@@ -12,9 +12,10 @@ version mismatch (412), and service unavailable (503) apart. The messages and th
 """
 
 import json
-from collections.abc import Iterable
-from dataclasses import dataclass
+
 from http import HTTPStatus
+from dataclasses import dataclass
+from collections.abc import Iterable
 
 import msgpack
 
