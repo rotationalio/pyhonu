@@ -17,11 +17,13 @@ from http import HTTPStatus
 from dataclasses import dataclass
 from collections.abc import Iterable
 
+import httpx
 import msgpack
 
 __all__ = [
     "AlreadyExists",
     "APIError",
+    "ClientClosed",
     "ConfigurationError",
     "Deleted",
     "ErrorDetail",
@@ -32,6 +34,9 @@ __all__ = [
     "InvalidTLSMode",
     "MutualTLSCertificate",
     "NotFound",
+    "NotReady",
+    "RequestFailed",
+    "RequestTimeout",
     "ServiceUnavailable",
     "TLSDisabled",
     "UnexpectedContentType",
@@ -122,6 +127,67 @@ class MutualTLSCertificate(ConfigurationError):
     """
 
     default_message = "tlsmode=mutual requires a client certificate"
+
+
+##########################################################################
+## Connection Errors
+##########################################################################
+
+
+class RequestFailed(HonuError):
+    """
+    The client could not send a request or read its reply, for example because the
+    replica cannot be reached, the connection was closed, or the HTTP/2 protocol
+    failed. The httpx exception that caused it is the error attribute (and the
+    __cause__), so callers can inspect its detailed type, such as httpx.ConnectError.
+    """
+
+    default_message = "could not execute request"
+
+    def __init__(
+        self, message: str | None = None, *, error: httpx.TransportError | None = None
+    ) -> None:
+        self.error = error
+        if message is None and error is not None:
+            message = f"{self.default_message}: {str(error) or type(error).__name__}"
+        super().__init__(message)
+
+    @classmethod
+    def from_error(cls, error: httpx.TransportError) -> "RequestFailed":
+        """
+        Returns the exception for an httpx error: RequestTimeout for a timeout, and
+        RequestFailed for any other error.
+        """
+        if isinstance(error, httpx.TimeoutException):
+            return RequestTimeout(error=error)
+        return RequestFailed(error=error)
+
+
+class RequestTimeout(RequestFailed, TimeoutError):
+    """
+    A request timed out while connecting, sending the request, or waiting for the
+    reply. The error attribute is the httpx timeout, such as httpx.ReadTimeout.
+    """
+
+    default_message = "the request timed out"
+
+
+class ClientClosed(HonuError, RuntimeError):
+    """
+    The client was used after it was closed.
+    """
+
+    default_message = "the client is closed"
+
+
+class NotReady(HonuError, TimeoutError):
+    """
+    The replica did not become ready before wait_for_ready gave up. The exception
+    that the last attempt raised, such as RequestFailed or ServiceUnavailable, is its
+    __cause__.
+    """
+
+    default_message = "the honu replica was not ready before the timeout"
 
 
 ##########################################################################

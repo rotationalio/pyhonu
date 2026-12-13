@@ -18,10 +18,16 @@ from collections.abc import Mapping, Callable, Iterator
 
 import httpx
 
-from .api import Decodable
-from .dsn import quoted
+from .api import Decodable, StatusReply
+from .dsn import DSN, quoted
 from .ulid import new_ulid
-from .exceptions import JSON, InvalidReply, UnexpectedContentType, error_from_reply
+from .exceptions import (
+    JSON,
+    InvalidReply,
+    InvalidTimeout,
+    UnexpectedContentType,
+    error_from_reply,
+)
 
 __all__ = [
     "backoff",
@@ -29,7 +35,9 @@ __all__ = [
     "check_reply",
     "decode_format",
     "decode_reply",
+    "decode_status",
     "encode_format",
+    "request_timeout",
     "user_agent",
 ]
 
@@ -47,6 +55,12 @@ BACKOFF_MULTIPLIER = 1.5
 BACKOFF_RANDOMIZATION = 0.5
 BACKOFF_MAX_INTERVAL = 60.0
 
+# How long wait_for_ready waits for a replica by default, in seconds, as in Go.
+WAIT_FOR_READY_TIMEOUT = 300.0
+
+# The path of the status endpoint.
+STATUS_PATH = "/v1/status"
+
 
 def user_agent() -> str:
     """
@@ -57,6 +71,20 @@ def user_agent() -> str:
     from . import __version__
 
     return f"HonuDB Python Client/{__version__}"
+
+
+def request_timeout(dsn: DSN, timeout: float | None) -> float | None:
+    """
+    Returns the timeout of each request in seconds, or None for no timeout: the
+    timeout argument of the client if it is given, where 0 means no timeout, and
+    otherwise the timeout of the DSN, which has none by default. A negative timeout
+    raises InvalidTimeout.
+    """
+    if timeout is None:
+        return dsn.timeout
+    if not timeout >= 0:  # also rejects NaN
+        raise InvalidTimeout()
+    return timeout or None
 
 
 def encode_format(data: object) -> str:
@@ -148,6 +176,17 @@ def decode_reply[D: Decodable](response: httpx.Response, reply: type[D]) -> D:
         # Malformed JSON and text that is not UTF-8 both raise ValueError.
         raise InvalidReply(f"{InvalidReply.default_message}: {err}") from err
     return reply.from_json(data)
+
+
+def decode_status(response: httpx.Response) -> StatusReply:
+    """
+    Decodes the reply to a status request. As in the Go client, a replica in
+    maintenance mode replies with its status and 503 Service Unavailable, so both 200
+    and 503 are decoded as a status reply; any other status code raises its APIError.
+    """
+    if response.status_code not in (200, 503):
+        check_reply(response)
+    return decode_reply(response, StatusReply)
 
 
 def media_type(content_type: str) -> str:

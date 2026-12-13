@@ -40,6 +40,7 @@
     "addext",
     "addopts",
     "CAcreateserial",
+    "caplog",
     "devcerts",
     "excinfo",
     "extfile",
