@@ -10,6 +10,7 @@
     "uv.lock"
   ],
   "words": [
+    "basedpyright",
     "Bengfort",
     "Bilbro",
     "HMAC",
@@ -36,6 +37,7 @@
   ],
   "ignoreWords": [
     "addopts",
+    "excinfo",
     "filterwarnings",
     "pyhonu",
     "pyproject",
@@ -45,6 +47,7 @@
     "uvarint",
     "uvarints",
     "varint",
-    "varints"
+    "varints",
+    "venv"
   ]
 }

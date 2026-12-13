@@ -22,15 +22,23 @@ objects.
 - Test one: `uv run pytest tests/test_example.py::test_name`
 - Lint: `uv run ruff check .`
 - Format: `uv run ruff format .` (CI runs `uv run ruff format --check .`)
+- Type check: `uv run basedpyright`
 - Spell check: `cspell lint --no-progress "**"`
 - Build: `uv build`
 
 ## Python Conventions
 
+- Add type hints to every function and method: each parameter and the return value,
+  in `honu/` and `tests/` alike (test functions may leave out `-> None`). Annotate
+  class attributes too. `ruff check` enforces the function rules and `basedpyright`
+  checks the types.
+- Prefer abstract types for parameters (`Iterable`, `Mapping` from
+  `collections.abc`) and concrete types for return values.
 - Define exceptions in `honu/exceptions.py`, all subclassing a base `HonuError`, and
   raise them rather than built-in exceptions.
 - An exception may also subclass a built-in exception where that helps callers, for
-  example `class HonuNotFound(HonuError, KeyError)`.
+  example `class NotFound(APIError, LookupError)`. Avoid KeyError as a base: it
+  quotes the message when the exception is printed.
 - Change dependencies with `uv add` or `uv remove` and commit `uv.lock`; CI runs
   `uv sync --locked`, which fails if the lock file is out of date.
 - The version is in two places. To release, bump it in `pyproject.toml` with
@@ -76,7 +84,8 @@ objects.
   [REFACTOR], [PERF], or [TEST] where appropriate. This is not the `feat:` style of
   conventional commits.
 - Before committing, run `uv run ruff check .`, `uv run ruff format .`,
-  `uv run pytest`, and `cspell lint --no-progress "**"`, and fix what fails.
+  `uv run basedpyright`, `uv run pytest`, and `cspell lint --no-progress "**"`, and
+  fix what fails.
 
 ## Git and Attribution
 
