@@ -4,6 +4,7 @@ Test the exceptions raised by the honu client.
 
 import json
 
+import httpx
 import pytest
 import msgpack
 
@@ -15,18 +16,24 @@ from honu.exceptions import (
     Deleted,
     APIError,
     NotFound,
+    NotReady,
     HonuError,
     InvalidDSN,
     ErrorDetail,
     TLSDisabled,
+    ClientClosed,
+    InvalidReply,
     AlreadyExists,
+    RequestFailed,
     UnknownDriver,
     InvalidTimeout,
     InvalidTLSMode,
+    RequestTimeout,
     VersionMismatch,
     ConfigurationError,
     ServiceUnavailable,
     MutualTLSCertificate,
+    UnexpectedContentType,
     status_text,
     reply_format,
     error_from_reply,
@@ -101,6 +108,92 @@ def test_configuration_errors(cls: type[ConfigurationError], message: str):
 
     with pytest.raises(ValueError, match="custom message"):
         raise cls("custom message")
+
+
+@pytest.mark.parametrize(
+    "cls,message",
+    [
+        pytest.param(
+            InvalidReply, "could not decode the reply from the server", id="invalid"
+        ),
+        pytest.param(
+            UnexpectedContentType,
+            "the server replied with a content type that cannot be decoded into the "
+            "reply",
+            id="unexpected-content-type",
+        ),
+    ],
+)
+def test_reply_errors(cls: type[InvalidReply], message: str):
+    """
+    Reply errors can be caught as InvalidReply, ValueError, or HonuError, and the
+    unexpected content type error has the Go client's message.
+    """
+    err = cls()
+    assert isinstance(err, InvalidReply)
+    assert isinstance(err, ValueError)
+    assert isinstance(err, HonuError)
+    assert str(err) == message
+
+
+def test_request_failed():
+    err = RequestFailed()
+    assert isinstance(err, HonuError)
+    assert str(err) == "could not execute request"
+    assert err.error is None
+
+    error = httpx.ConnectError("connection refused")
+    err = RequestFailed(error=error)
+    assert err.error is error
+    assert str(err) == "could not execute request: connection refused"
+
+    err = RequestFailed("custom message", error=error)
+    assert str(err) == "custom message"
+    assert err.error is error
+
+
+@pytest.mark.parametrize(
+    "error,cls",
+    [
+        pytest.param(httpx.ConnectError("refused"), RequestFailed, id="connect"),
+        pytest.param(httpx.ReadError("reset"), RequestFailed, id="read"),
+        pytest.param(httpx.RemoteProtocolError("eof"), RequestFailed, id="protocol"),
+        pytest.param(httpx.ProxyError("proxy"), RequestFailed, id="proxy"),
+        pytest.param(
+            httpx.ConnectTimeout("slow"), RequestTimeout, id="connect-timeout"
+        ),
+        pytest.param(httpx.ReadTimeout("slow"), RequestTimeout, id="read-timeout"),
+        pytest.param(httpx.WriteTimeout("slow"), RequestTimeout, id="write-timeout"),
+        pytest.param(httpx.PoolTimeout("slow"), RequestTimeout, id="pool-timeout"),
+    ],
+)
+def test_request_failed_from_error(
+    error: httpx.TransportError, cls: type[RequestFailed]
+):
+    err = RequestFailed.from_error(error)
+    assert type(err) is cls
+    assert err.error is error
+
+
+def test_request_timeout():
+    err = RequestTimeout(error=httpx.ReadTimeout("timed out"))
+    assert isinstance(err, RequestFailed)
+    assert isinstance(err, TimeoutError)
+    assert str(err) == "the request timed out: timed out"
+
+
+def test_client_closed():
+    err = ClientClosed()
+    assert isinstance(err, HonuError)
+    assert isinstance(err, RuntimeError)
+    assert str(err) == "the client is closed"
+
+
+def test_not_ready():
+    err = NotReady()
+    assert isinstance(err, HonuError)
+    assert isinstance(err, TimeoutError)
+    assert str(err) == "the honu replica was not ready before the timeout"
 
 
 def test_unknown_driver_is_invalid_dsn():
