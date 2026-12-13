@@ -1,0 +1,50 @@
+{
+  "$schema": "https://raw.githubusercontent.com/streetsidesoftware/cspell/main/cspell.schema.json",
+  "version": "0.2",
+  "language": "en",
+  "useGitignore": true,
+  "enableGlobDot": true,
+  "ignorePaths": [
+    ".git/**",
+    ".gitignore",
+    "uv.lock"
+  ],
+  "words": [
+    "Bengfort",
+    "Bilbro",
+    "HMAC",
+    "honu",
+    "honudb",
+    "httpx",
+    "isort",
+    "Keleher",
+    "Konstantinos",
+    "Lamport",
+    "lani",
+    "pycodestyle",
+    "pyflakes",
+    "pyupgrade",
+    "rotationalio",
+    "slugified",
+    "subclassing",
+    "subtest",
+    "subtests",
+    "tlsmode",
+    "ULID",
+    "ulids",
+    "Xirogiannopoulos"
+  ],
+  "ignoreWords": [
+    "addopts",
+    "filterwarnings",
+    "pyhonu",
+    "pyproject",
+    "pytest",
+    "testpaths",
+    "uv",
+    "uvarint",
+    "uvarints",
+    "varint",
+    "varints"
+  ]
+}
