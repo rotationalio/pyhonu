@@ -2,10 +2,15 @@
 Test the exceptions raised by the honu client.
 """
 
+import json
+
+import msgpack
 import pytest
 
 import honu
 from honu.exceptions import (
+    JSON,
+    MSGPACK,
     AlreadyExists,
     APIError,
     ConfigurationError,
@@ -21,6 +26,8 @@ from honu.exceptions import (
     TLSDisabled,
     UnknownDriver,
     VersionMismatch,
+    error_from_reply,
+    reply_format,
     status_text,
 )
 
@@ -215,3 +222,220 @@ def test_exported_from_package():
     for name in honu.exceptions.__all__:
         assert getattr(honu, name) is getattr(honu.exceptions, name)
         assert name in honu.__all__
+
+
+def reply(
+    error: object = None, errors: object = None, content_type: str = JSON
+) -> bytes:
+    """
+    Returns an error reply as the server writes it, in JSON or msgpack.
+    """
+    body: dict[str, object] = {"success": False}
+    if error is not None:
+        body["error"] = error
+    if errors is not None:
+        body["errors"] = errors
+
+    if content_type == MSGPACK:
+        packed = msgpack.packb(body)
+        assert isinstance(packed, bytes)
+        return packed
+    return json.dumps(body).encode("utf-8")
+
+
+# Each reply test runs with a reply in JSON and in msgpack.
+FORMATS = [pytest.param(JSON, id="json"), pytest.param(MSGPACK, id="msgpack")]
+
+
+@pytest.mark.parametrize("content_type", FORMATS)
+@pytest.mark.parametrize(
+    "status_code,cls",
+    [
+        pytest.param(404, NotFound, id="404-not-found"),
+        pytest.param(410, Deleted, id="410-deleted"),
+        pytest.param(409, AlreadyExists, id="409-already-exists"),
+        pytest.param(412, VersionMismatch, id="412-version-mismatch"),
+        pytest.param(503, ServiceUnavailable, id="503-service-unavailable"),
+        pytest.param(400, APIError, id="400-api-error"),
+        pytest.param(401, APIError, id="401-api-error"),
+        pytest.param(500, APIError, id="500-api-error"),
+        pytest.param(599, APIError, id="599-api-error"),
+    ],
+)
+def test_error_from_reply_status_code(
+    status_code: int, cls: type[APIError], content_type: str
+):
+    """
+    Each status code gets its own exception class, or APIError if it has none.
+    """
+    content = reply("something went wrong", content_type=content_type)
+    err = error_from_reply(status_code, content, content_type)
+    assert type(err) is cls
+    assert err.status_code == status_code
+    assert str(err) == f"[{status_code}] something went wrong"
+
+
+@pytest.mark.parametrize(
+    "content,content_type,message",
+    [
+        pytest.param(
+            reply("collection not found"),
+            "application/json",
+            "collection not found",
+            id="json",
+        ),
+        pytest.param(
+            reply("collection not found"),
+            "Application/JSON; charset=utf-8",
+            "collection not found",
+            id="json-with-parameters",
+        ),
+        pytest.param(
+            reply("collection not found"),
+            None,
+            "collection not found",
+            id="json-without-content-type",
+        ),
+        pytest.param(
+            reply("collection not found"),
+            "  ",
+            "collection not found",
+            id="json-blank-content-type",
+        ),
+        pytest.param(
+            reply("collection not found", content_type=MSGPACK),
+            "application/msgpack",
+            "collection not found",
+            id="msgpack",
+        ),
+        pytest.param(
+            reply("collection not found", content_type=MSGPACK),
+            "APPLICATION/MSGPACK; charset=binary",
+            "collection not found",
+            id="msgpack-with-parameters",
+        ),
+        pytest.param(b"", JSON, "Not Found", id="empty-json"),
+        pytest.param(b"", MSGPACK, "Not Found", id="empty-msgpack"),
+        pytest.param(reply(), JSON, "Not Found", id="no-error"),
+        pytest.param(reply(""), JSON, "Not Found", id="empty-error"),
+        pytest.param(reply(42), JSON, "Not Found", id="error-not-a-string"),
+        pytest.param(b"{not json", JSON, "Not Found", id="malformed-json"),
+        pytest.param(b"\xff\xfe", JSON, "Not Found", id="json-not-utf8"),
+        pytest.param(b'["not", "an", "object"]', JSON, "Not Found", id="json-list"),
+        pytest.param(b"null", JSON, "Not Found", id="json-null"),
+        pytest.param(b"\xc1", MSGPACK, "Not Found", id="malformed-msgpack"),
+        pytest.param(b"\x81\xa5error", MSGPACK, "Not Found", id="truncated-msgpack"),
+        pytest.param(
+            reply("collection not found", content_type=MSGPACK) + b"\x00",
+            MSGPACK,
+            "Not Found",
+            id="msgpack-extra-data",
+        ),
+        pytest.param(
+            b"\x81\xa5error\xa2\xff\xfe", MSGPACK, "Not Found", id="msgpack-not-utf8"
+        ),
+        pytest.param(b"\x81\x01\x02", MSGPACK, "Not Found", id="msgpack-int-key"),
+        pytest.param(b"\x92\x01\x02", MSGPACK, "Not Found", id="msgpack-list"),
+        pytest.param(
+            reply("collection not found"), MSGPACK, "Not Found", id="json-as-msgpack"
+        ),
+        pytest.param(
+            reply("collection not found", content_type=MSGPACK),
+            JSON,
+            "Not Found",
+            id="msgpack-as-json",
+        ),
+        pytest.param(
+            reply("collection not found"),
+            "application/problem+json",
+            "Not Found",
+            id="json-suffix",
+        ),
+        pytest.param(b"404 page not found", "text/plain", "Not Found", id="text"),
+        pytest.param(b"\x01\x00", "application/honu+lani", "Not Found", id="lani"),
+    ],
+)
+def test_error_from_reply_body(content: bytes, content_type: str | None, message: str):
+    """
+    The message comes from an error reply in JSON or msgpack, and is the standard
+    text for the status code if the reply has no message, cannot be decoded, or is in
+    another format.
+    """
+    err = error_from_reply(404, content, content_type)
+    assert isinstance(err, NotFound)
+    assert err.message == message
+    assert err.details == ()
+
+
+@pytest.mark.parametrize("content_type", FORMATS)
+def test_error_from_reply_details(content_type: str):
+    """
+    The details of a validation error reply are kept, and malformed details are
+    skipped.
+    """
+    errors = [
+        {"field": "name", "error": "missing name: this field is required"},
+        {"field": "id", "error": "read-only field id: cannot be written"},
+        "not a map",
+        {"field": "missing error"},
+        {"field": 1, "error": "field is not a string"},
+        None,
+    ]
+    content = reply("2 validation errors occurred", errors, content_type)
+    err = error_from_reply(400, content, content_type)
+    assert type(err) is APIError
+    assert str(err) == "[400] 2 validation errors occurred"
+    assert err.details == (
+        ErrorDetail(field="name", error="missing name: this field is required"),
+        ErrorDetail(field="id", error="read-only field id: cannot be written"),
+    )
+
+
+@pytest.mark.parametrize("content_type", FORMATS)
+@pytest.mark.parametrize(
+    "errors",
+    [
+        pytest.param(None, id="missing"),
+        pytest.param([], id="empty"),
+        pytest.param({"field": "name"}, id="not-a-list"),
+    ],
+)
+def test_error_from_reply_no_details(errors: object, content_type: str):
+    content = reply("bad request", errors, content_type)
+    err = error_from_reply(400, content, content_type)
+    assert err.message == "bad request"
+    assert err.details == ()
+
+
+@pytest.mark.parametrize("content_type", FORMATS)
+def test_error_from_reply_details_without_message(content_type: str):
+    """
+    As in the Go client, a reply without an error message is replaced by the
+    standard text, and its details are ignored.
+    """
+    errors = [{"field": "name", "error": "missing name: this field is required"}]
+    content = reply(errors=errors, content_type=content_type)
+    err = error_from_reply(400, content, content_type)
+    assert str(err) == "[400] Bad Request"
+    assert err.details == ()
+
+
+@pytest.mark.parametrize(
+    "content_type,expected",
+    [
+        pytest.param("application/json", JSON, id="json"),
+        pytest.param("application/json; charset=utf-8", JSON, id="charset"),
+        pytest.param(" APPLICATION/JSON ", JSON, id="case-and-space"),
+        pytest.param("application/msgpack", MSGPACK, id="msgpack"),
+        pytest.param("Application/MsgPack; x=y", MSGPACK, id="msgpack-params"),
+        pytest.param(None, JSON, id="none-is-json"),
+        pytest.param("", JSON, id="blank-is-json"),
+        pytest.param(" ", JSON, id="spaces-are-json"),
+        pytest.param("application/problem+json", None, id="json-suffix"),
+        pytest.param("application/x-msgpack", None, id="x-msgpack"),
+        pytest.param("application/honu+lani", None, id="lani"),
+        pytest.param("text/plain", None, id="text"),
+    ],
+)
+def test_reply_format(content_type: str | None, expected: str | None):
+    assert reply_format(content_type) == expected

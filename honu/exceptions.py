@@ -11,9 +11,12 @@ version mismatch (412), and service unavailable (503) apart. The messages and th
 ``[code] message`` format match the Go client in rotationalio/honu (pkg/client).
 """
 
+import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from http import HTTPStatus
+
+import msgpack
 
 __all__ = [
     "AlreadyExists",
@@ -218,3 +221,98 @@ def status_text(status_code: int) -> str:
         return HTTPStatus(status_code).phrase
     except ValueError:
         return "Unknown Status"
+
+
+##########################################################################
+## Error Replies
+##########################################################################
+
+# The API errors that have their own class, by status code.
+STATUS_ERRORS: dict[int, type[APIError]] = {
+    cls.status_code: cls
+    for cls in (NotFound, Deleted, AlreadyExists, VersionMismatch, ServiceUnavailable)
+    if cls.status_code is not None
+}
+
+# The formats of error replies that the client can decode, by media type.
+JSON = "application/json"
+MSGPACK = "application/msgpack"
+REPLY_FORMATS = frozenset((JSON, MSGPACK))
+
+
+def error_from_reply(
+    status_code: int, content: bytes, content_type: str | None
+) -> APIError:
+    """
+    Returns the exception for a reply from the server that is not 2xx: the APIError
+    subclass for its status code, or an APIError for any other code.
+
+    The message and details come from the server's error reply, which has the fields
+    ``success``, ``error``, and ``errors`` (a list of ``field`` and ``error`` pairs)
+    in JSON or msgpack. As in the Go client, a reply without a Content-Type is read
+    as JSON, and if the reply is empty, is in another format, cannot be decoded, or
+    has no error message, the message is the standard text for the status code and
+    the reply's details are ignored. Error replies in lani are not decoded yet, so
+    they also get the standard text.
+    """
+    cls = STATUS_ERRORS.get(status_code, APIError)
+    message, details = None, ()
+
+    media_type = reply_format(content_type)
+    if content and media_type is not None:
+        message, details = parse_reply(content, media_type)
+
+    if not message:
+        return cls(status_code=status_code)
+    return cls(message, status_code=status_code, details=details)
+
+
+def reply_format(content_type: str | None) -> str | None:
+    """
+    Returns the media type of a reply's Content-Type if the client can decode error
+    replies in it (JSON or msgpack), or None if it cannot. As in the Go client, a
+    missing or blank Content-Type is JSON, and parameters such as charset and the
+    case of the media type are ignored.
+    """
+    if content_type is None or not content_type.strip():
+        return JSON
+
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    return media_type if media_type in REPLY_FORMATS else None
+
+
+def parse_reply(
+    content: bytes, media_type: str
+) -> tuple[str | None, tuple[ErrorDetail, ...]]:
+    """
+    Returns the error message and the error details of an error reply in JSON or
+    msgpack, or no message if the reply cannot be decoded or has no error message.
+    Details that are not maps with a string field and error are skipped.
+    """
+    try:
+        if media_type == MSGPACK:
+            reply = msgpack.unpackb(content, raw=False)
+        else:
+            reply = json.loads(content)
+    except ValueError:
+        # Malformed JSON or msgpack, and text that is not UTF-8, all raise ValueError.
+        return None, ()
+
+    if not isinstance(reply, dict):
+        return None, ()
+
+    message = reply.get("error")
+    if not isinstance(message, str) or not message:
+        return None, ()
+
+    details: list[ErrorDetail] = []
+    errors = reply.get("errors")
+    if isinstance(errors, list):
+        for detail in errors:
+            if not isinstance(detail, dict):
+                continue
+            field, error = detail.get("field"), detail.get("error")
+            if isinstance(field, str) and isinstance(error, str):
+                details.append(ErrorDetail(field=field, error=error))
+
+    return message, tuple(details)
