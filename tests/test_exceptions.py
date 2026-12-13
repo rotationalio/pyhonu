@@ -19,6 +19,7 @@ from honu.exceptions import (
     InvalidDSN,
     ErrorDetail,
     TLSDisabled,
+    InvalidReply,
     AlreadyExists,
     UnknownDriver,
     InvalidTimeout,
@@ -27,6 +28,7 @@ from honu.exceptions import (
     ConfigurationError,
     ServiceUnavailable,
     MutualTLSCertificate,
+    UnexpectedContentType,
     status_text,
     reply_format,
     error_from_reply,
@@ -101,6 +103,32 @@ def test_configuration_errors(cls: type[ConfigurationError], message: str):
 
     with pytest.raises(ValueError, match="custom message"):
         raise cls("custom message")
+
+
+@pytest.mark.parametrize(
+    "cls,message",
+    [
+        pytest.param(
+            InvalidReply, "could not decode the reply from the server", id="invalid"
+        ),
+        pytest.param(
+            UnexpectedContentType,
+            "the server replied with a content type that cannot be decoded into the "
+            "reply",
+            id="unexpected-content-type",
+        ),
+    ],
+)
+def test_reply_errors(cls: type[InvalidReply], message: str):
+    """
+    Reply errors can be caught as InvalidReply, ValueError, or HonuError, and the
+    unexpected content type error has the Go client's message.
+    """
+    err = cls()
+    assert isinstance(err, InvalidReply)
+    assert isinstance(err, ValueError)
+    assert isinstance(err, HonuError)
+    assert str(err) == message
 
 
 def test_unknown_driver_is_invalid_dsn():

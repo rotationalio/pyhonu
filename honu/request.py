@@ -1,0 +1,172 @@
+"""
+Build the requests that the client sends and handle the replies it receives, without
+doing any I/O, so that the blocking and the asyncio clients share them (as in
+pkg/client/client.go and negotiate.go of rotationalio/honu).
+
+Content negotiation follows the Go client: each request body is sent in the client's
+format if the value can be encoded in it, and each reply is accepted in the client's
+format if its type can be decoded from it, with JSON as the fallback that every value
+supports. JSON is the only format for now; encode_format and decode_format are the
+hook that lets lani be switched on for each type later.
+"""
+
+import json
+import random
+
+from typing import Any
+from collections.abc import Mapping, Callable, Iterator
+
+import httpx
+
+from .api import Decodable
+from .dsn import quoted
+from .ulid import new_ulid
+from .exceptions import JSON, InvalidReply, UnexpectedContentType, error_from_reply
+
+__all__ = [
+    "backoff",
+    "build_request",
+    "check_reply",
+    "decode_format",
+    "decode_reply",
+    "encode_format",
+    "user_agent",
+]
+
+# The languages that the client accepts error messages in.
+ACCEPT_LANGUAGE = "en-US,en"
+
+# The header that identifies a request in the logs of the client and the server.
+REQUEST_ID_HEADER = "X-Request-ID"
+
+# The schedule of retries in wait_for_ready, the defaults of the Go client's backoff
+# (go.rtnl.ai/x/backoff): the first wait is half a second, and each wait is 1.5 times
+# longer than the last, up to a minute, varied at random by up to half.
+BACKOFF_INITIAL_INTERVAL = 0.5
+BACKOFF_MULTIPLIER = 1.5
+BACKOFF_RANDOMIZATION = 0.5
+BACKOFF_MAX_INTERVAL = 60.0
+
+
+def user_agent() -> str:
+    """
+    Returns the User-Agent of the client, with the version of pyhonu, such as
+    "HonuDB Python Client/0.1.0".
+    """
+    # Imported here because the package imports this module before it is complete.
+    from . import __version__
+
+    return f"HonuDB Python Client/{__version__}"
+
+
+def encode_format(data: object) -> str:
+    """
+    Returns the media type to send a value in: JSON, which every value supports.
+    """
+    return JSON
+
+
+def decode_format(reply: type[Decodable] | None) -> str:
+    """
+    Returns the media type to accept a reply in: JSON, which every reply supports. A
+    request without a reply (None) accepts the client's format, so that an error reply
+    is sent in it.
+    """
+    return JSON
+
+
+def build_request(
+    endpoint: httpx.URL | str,
+    method: str,
+    path: str,
+    *,
+    data: object = None,
+    params: Mapping[str, str] | None = None,
+    reply: type[Decodable] | None = None,
+    request_id: str | None = None,
+) -> httpx.Request:
+    """
+    Returns a request to the path at the endpoint, with the data (if it is not None)
+    encoded as its body, and the headers of the Go client: the User-Agent, the format
+    the reply is accepted in, the accepted language, the Content-Type of the body, and
+    the request ID, which is a new ULID unless one is given.
+    """
+    headers = {
+        "User-Agent": user_agent(),
+        "Accept": decode_format(reply),
+        "Accept-Language": ACCEPT_LANGUAGE,
+        REQUEST_ID_HEADER: request_id or new_ulid(),
+    }
+
+    content = None
+    if data is not None:
+        content_type = encode_format(data)
+        content = encode(content_type, data)
+        headers["Content-Type"] = content_type
+
+    url = httpx.URL(endpoint).join(path)
+    return httpx.Request(method, url, params=params, headers=headers, content=content)
+
+
+def encode(media_type: str, data: object) -> bytes:
+    """
+    Encodes a value as the body of a request in the media type.
+    """
+    return json.dumps(data, separators=(",", ":")).encode("utf-8")
+
+
+def check_reply(response: httpx.Response) -> None:
+    """
+    Raises the APIError for a reply whose status code is not 2xx, with the message and
+    details of the server's error reply (see error_from_reply). The body of the reply
+    must have been read.
+    """
+    if not response.is_success:
+        raise error_from_reply(
+            response.status_code,
+            response.content,
+            response.headers.get("Content-Type"),
+        )
+
+
+def decode_reply[D: Decodable](response: httpx.Response, reply: type[D]) -> D:
+    """
+    Decodes the body of a reply into the reply type, in the format of its
+    Content-Type. As in the Go client, a reply without a Content-Type is decoded as
+    JSON. Raises UnexpectedContentType if the reply is in a format that the type
+    cannot be decoded from, and InvalidReply if the body cannot be decoded.
+    """
+    content_type = response.headers.get("Content-Type", "")
+    if media_type(content_type) != JSON:
+        raise UnexpectedContentType(
+            f"{UnexpectedContentType.default_message}: {quoted(content_type)}"
+        )
+
+    try:
+        data: Any = json.loads(response.content)
+    except ValueError as err:
+        # Malformed JSON and text that is not UTF-8 both raise ValueError.
+        raise InvalidReply(f"{InvalidReply.default_message}: {err}") from err
+    return reply.from_json(data)
+
+
+def media_type(content_type: str) -> str:
+    """
+    Returns the media type of a Content-Type in lower case, without parameters such as
+    the charset, or JSON if the Content-Type is blank.
+    """
+    media = content_type.split(";", 1)[0].strip().lower()
+    return media or JSON
+
+
+def backoff(rand: Callable[[], float] = random.random) -> Iterator[float]:
+    """
+    Yields the number of seconds to wait before each retry, without end, following the
+    backoff schedule of the Go client (see BACKOFF_INITIAL_INTERVAL). The waits are
+    chosen at random with rand, which returns a number between 0 and 1.
+    """
+    interval = BACKOFF_INITIAL_INTERVAL
+    while True:
+        delta = BACKOFF_RANDOMIZATION * interval
+        yield interval - delta + rand() * 2 * delta
+        interval = min(interval * BACKOFF_MULTIPLIER, BACKOFF_MAX_INTERVAL)

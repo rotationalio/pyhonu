@@ -14,6 +14,7 @@ from .exceptions import (
     InvalidDSN,
     ErrorDetail,
     TLSDisabled,
+    InvalidReply,
     AlreadyExists,
     UnknownDriver,
     InvalidTimeout,
@@ -22,6 +23,7 @@ from .exceptions import (
     ConfigurationError,
     ServiceUnavailable,
     MutualTLSCertificate,
+    UnexpectedContentType,
 )
 
 # The package version; keep it in step with the version in pyproject.toml.
@@ -37,6 +39,7 @@ __all__ = [
     "ErrorDetail",
     "HonuError",
     "InvalidDSN",
+    "InvalidReply",
     "InvalidTimeout",
     "InvalidTLSMode",
     "MutualTLSCertificate",
@@ -44,6 +47,7 @@ __all__ = [
     "ServiceUnavailable",
     "TLSDisabled",
     "TLSMode",
+    "UnexpectedContentType",
     "UnknownDriver",
     "VersionMismatch",
     "parse_dsn",

@@ -27,12 +27,14 @@ __all__ = [
     "ErrorDetail",
     "HonuError",
     "InvalidDSN",
+    "InvalidReply",
     "InvalidTimeout",
     "InvalidTLSMode",
     "MutualTLSCertificate",
     "NotFound",
     "ServiceUnavailable",
     "TLSDisabled",
+    "UnexpectedContentType",
     "UnknownDriver",
     "VersionMismatch",
 ]
@@ -120,6 +122,31 @@ class MutualTLSCertificate(ConfigurationError):
     """
 
     default_message = "tlsmode=mutual requires a client certificate"
+
+
+##########################################################################
+## Reply Errors
+##########################################################################
+
+
+class InvalidReply(HonuError, ValueError):
+    """
+    A successful reply from the server could not be decoded into the expected type,
+    for example because its body is not valid JSON or is missing a field.
+    """
+
+    default_message = "could not decode the reply from the server"
+
+
+class UnexpectedContentType(InvalidReply):
+    """
+    A successful reply from the server is in a format that the client cannot decode
+    into the expected type.
+    """
+
+    default_message = (
+        "the server replied with a content type that cannot be decoded into the reply"
+    )
 
 
 ##########################################################################

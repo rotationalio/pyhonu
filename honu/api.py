@@ -1,0 +1,65 @@
+"""
+The types that the client sends to and receives from the v1 API of a Honu replica, as
+defined in pkg/api/v1 of rotationalio/honu.
+
+Each reply type decodes itself from JSON with ``from_json``, which is how the client's
+content negotiation knows that it can be read from a JSON reply (see honu.request).
+"""
+
+from typing import Any, Self, Protocol
+from dataclasses import dataclass
+from collections.abc import Mapping
+
+from .exceptions import InvalidReply
+
+__all__ = ["Decodable", "StatusReply"]
+
+
+class Decodable(Protocol):
+    """
+    A reply type that can be decoded from the JSON body of a reply.
+    """
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        """
+        Returns the reply decoded from a JSON value, or raises InvalidReply if the
+        value is not a valid reply of this type.
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class StatusReply:
+    """
+    The status of a replica, from ``GET /v1/status``. The status is "ok" when the
+    replica is serving requests and "maintenance" when it is in maintenance mode.
+    """
+
+    status: str
+    uptime: str = ""
+    version: str = ""
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        if not isinstance(data, Mapping):
+            raise InvalidReply(f"{InvalidReply.default_message}: expected an object")
+
+        return cls(
+            status=json_string(data, "status", required=True),
+            uptime=json_string(data, "uptime"),
+            version=json_string(data, "version"),
+        )
+
+
+def json_string(data: Mapping[str, Any], key: str, required: bool = False) -> str:
+    """
+    Returns the string value of a field of a JSON object, or an empty string if the
+    field is missing (or null) and not required.
+    """
+    value = data.get(key)
+    if value is None and not required:
+        return ""
+    if not isinstance(value, str):
+        raise InvalidReply(f"{InvalidReply.default_message}: {key} must be a string")
+    return value
