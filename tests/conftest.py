@@ -6,7 +6,23 @@ import pytest
 
 from mocks import FakeClock
 
+import honu.certs
 import honu.client
+
+
+@pytest.fixture(autouse=True)
+def tls_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Clears the environment variables that locate the client's certificates, so that
+    the developer's environment does not change the tests.
+    """
+    for name in (
+        honu.certs.ENV_TLS_CA_CERT,
+        honu.certs.ENV_TLS_CERT,
+        honu.certs.ENV_TLS_KEY,
+        honu.certs.ENV_TLS_CHAIN,
+    ):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture

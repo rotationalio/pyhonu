@@ -35,6 +35,7 @@ from honu.exceptions import (
     ConfigurationError,
     InvalidCertificate,
     ServiceUnavailable,
+    TLSOptionsConflict,
     CertificateConflict,
     MutualTLSCertificate,
     UnexpectedContentType,
@@ -94,6 +95,11 @@ CONFIGURATION_ERRORS = [
         InvalidCertificate,
         "could not load the certificate files",
         id="invalid-certificate",
+    ),
+    pytest.param(
+        TLSOptionsConflict,
+        "the TLS options cannot be used together",
+        id="tls-options-conflict",
     ),
 ]
 

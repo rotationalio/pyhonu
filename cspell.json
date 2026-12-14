@@ -38,6 +38,7 @@
     "tlschain",
     "tlskey",
     "tlsmode",
+    "truststore",
     "ULID",
     "ulids",
     "Xirogiannopoulos"
@@ -46,6 +47,7 @@
     "addext",
     "addopts",
     "CAcreateserial",
+    "cadata",
     "caplog",
     "devcerts",
     "excinfo",

@@ -17,22 +17,26 @@
 #
 # Options:
 #
-#   --force      replace the certificates if they already exist
-#   --out DIR    write the certificates to DIR instead of tmp/honudb/certs
-#   --days N     make the certificates valid for N days instead of 365
+#   --force          replace the certificates if they already exist
+#   --out DIR        write the certificates to DIR instead of tmp/honudb/certs
+#   --days N         make the certificates valid for N days instead of 365
+#   --ca-name NAME   name the CA NAME instead of "pyhonu development CA"; give each
+#                    set of certificates its own name, since OpenSSL finds the CA that
+#                    issued a certificate by its name
 #
-# Usage: scripts/devcerts.sh [--force] [--out DIR] [--days N]
+# Usage: scripts/devcerts.sh [--force] [--out DIR] [--days N] [--ca-name NAME]
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CERTS="$ROOT/tmp/honudb/certs"
 DAYS=365
+CA_NAME="pyhonu development CA"
 FORCE=false
 FILES=(ca.pem honudb.pem client.crt client.key client.pem)
 
 usage() {
-    echo "usage: $0 [--force] [--out DIR] [--days N]" >&2
+    echo "usage: $0 [--force] [--out DIR] [--days N] [--ca-name NAME]" >&2
     exit 2
 }
 
@@ -41,6 +45,7 @@ while [[ $# -gt 0 ]]; do
         --force) FORCE=true; shift ;;
         --out) [[ $# -ge 2 ]] || usage; CERTS="$2"; shift 2 ;;
         --days) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage; DAYS="$2"; shift 2 ;;
+        --ca-name) [[ -n "${2:-}" && "$2" != */* ]] || usage; CA_NAME="$2"; shift 2 ;;
         *) usage ;;
     esac
 done
@@ -86,7 +91,7 @@ EOF
 # The certificate authority.
 new_key "$WORK/ca.key"
 openssl req -new -x509 -key "$WORK/ca.key" -days "$DAYS" -sha256 \
-    -subj "/O=pyhonu development/CN=pyhonu development CA" \
+    -subj "/O=pyhonu development/CN=$CA_NAME" \
     -addext "basicConstraints = critical, CA:TRUE" \
     -addext "keyUsage = critical, keyCertSign, cRLSign" \
     -out "$CERTS/ca.pem"

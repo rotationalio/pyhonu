@@ -167,6 +167,16 @@ class InvalidCertificate(ConfigurationError):
     default_message = "could not load the certificate files"
 
 
+class TLSOptionsConflict(ConfigurationError):
+    """
+    TLS options were given that cannot be used together: an ssl_context with the
+    certificate arguments or the DSN's certificate options, or a transport with any
+    TLS option. The message names the options.
+    """
+
+    default_message = "the TLS options cannot be used together"
+
+
 ##########################################################################
 ## Connection Errors
 ##########################################################################

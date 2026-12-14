@@ -36,8 +36,8 @@ from honu.exceptions import (
 pytestmark = pytest.mark.anyio
 
 
-def mock_client(handler: Replies, **kwargs: float | None) -> AsyncClient:
-    return AsyncClient(DSN, transport=httpx.MockTransport(handler), **kwargs)
+def mock_client(handler: Replies, timeout: float | None = None) -> AsyncClient:
+    return AsyncClient(DSN, timeout=timeout, transport=httpx.MockTransport(handler))
 
 
 ##########################################################################

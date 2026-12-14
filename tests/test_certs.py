@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from mocks import CA, KEY, CERT, CHAIN, MISSING, OTHER_CA, OTHER_CHAIN
+
 from honu.dsn import parse_dsn
 from honu.certs import (
     TLSFiles,
@@ -24,18 +26,6 @@ from honu.exceptions import (
     InvalidCertificate,
     CertificateConflict,
 )
-
-TESTDATA = Path(__file__).parent / "testdata"
-CERTS = TESTDATA / "certs"
-OTHER = TESTDATA / "other-certs"
-
-CA = str(CERTS / "ca.pem")
-CERT = str(CERTS / "client.crt")
-KEY = str(CERTS / "client.key")
-CHAIN = str(CERTS / "client.pem")
-OTHER_CA = str(OTHER / "ca.pem")
-OTHER_CHAIN = str(OTHER / "client.pem")
-MISSING = str(TESTDATA / "missing.pem")
 
 
 def read(path: str) -> str:
@@ -377,7 +367,7 @@ def test_resolve(
             id="env-checked-when-needed",
         ),
         pytest.param(
-            [dsn(chain=CHAIN, ca_cert=str(TESTDATA / "certs" / "client.key"))],
+            [dsn(chain=CHAIN, ca_cert=KEY)],
             NoCACertificates,
             id="empty-ca-bundle",
         ),
