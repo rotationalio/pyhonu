@@ -62,6 +62,9 @@ testpaths = ["tests"]
 pythonpath = ["tests"]
 addopts = "--verbose --spec --cov=honu --cov-report=xml --cov-report=term"
 spec_header_format = "{class_name} ({path})"
+markers = [
+    "integration: needs the test replicas of docker compose; set HONU_INTEGRATION=1 to run",
+]
 filterwarnings = [
     "once::UserWarning",
     "once::DeprecationWarning",

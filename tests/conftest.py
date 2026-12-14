@@ -1,13 +1,30 @@
 """
-Fixtures that the tests share.
+Fixtures that the tests share, and the switch for the integration tests.
 """
 
 import pytest
 
-from mocks import FakeClock
+from mocks import INTEGRATION_ENV, FakeClock, integration_enabled
 
 import honu.certs
 import honu.client
+
+SKIP_INTEGRATION = pytest.mark.skip(
+    reason=f"integration tests need the test replicas and {INTEGRATION_ENV}=1"
+)
+
+
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    """
+    Skips the tests marked integration unless HONU_INTEGRATION=1.
+    """
+    if integration_enabled():
+        return
+    for item in items:
+        if item.get_closest_marker("integration") is not None:
+            item.add_marker(SKIP_INTEGRATION)
 
 
 @pytest.fixture(autouse=True)

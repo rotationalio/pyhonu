@@ -86,3 +86,40 @@ jobs:
 
       - name: Run Tests
         run: uv run pytest
+
+  integration:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.15"]
+
+    env:
+      HONU_INTEGRATION: "1"
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Setup uv and Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+
+      - name: Generate Certificates
+        run: scripts/devcerts.sh
+
+      - name: Start HonuDB Replicas
+        run: docker compose --profile integration up -d honudb-cleartext honudb-tls honudb-mutual
+
+      - name: Install Dependencies
+        run: uv sync --locked
+
+      - name: Run Integration Tests
+        run: uv run pytest -m integration --no-cov
+
+      - name: Show Replica Logs
+        if: failure()
+        run: docker compose --profile integration logs honudb-cleartext honudb-tls honudb-mutual

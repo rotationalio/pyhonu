@@ -20,6 +20,9 @@ objects.
 - Set up the environment: `uv sync`
 - Test all: `uv run pytest`
 - Test one: `uv run pytest tests/test_example.py::test_name`
+- Integration tests: `scripts/devcerts.sh`, `docker compose --profile integration up -d`,
+  then `HONU_INTEGRATION=1 uv run pytest -m integration` (skipped without the variable;
+  see README.md)
 - Lint: `uv run ruff check .`
 - Format: `uv run ruff format .` (CI runs `uv run ruff format --check .`)
 - Type check: `uv run basedpyright`
