@@ -5,7 +5,8 @@ rotationalio/honu and https://honudb.dev/client/).
 Every TLS mode except disable uses TLS 1.3 or later:
 
 - prefer and require encrypt the connection without verifying the replica's
-  certificate. (Until prefer can fall back to cleartext, it works like require.)
+  certificate. prefer falls back to cleartext if the replica does not have TLS (see
+  honu.transport).
 - verify and mutual verify the replica's certificate and hostname, against the CAs of
   the certificate files if they have any, or else the system's trust store.
 - mutual also requires a client certificate, which the other modes present if one is

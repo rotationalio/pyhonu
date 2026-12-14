@@ -161,6 +161,7 @@ def server_context(
     for ca in client_cas:
         context.load_verify_locations(ca)
     context.verify_mode = ssl.CERT_OPTIONAL
+    context.set_alpn_protocols(["h2"])
     return context
 
 

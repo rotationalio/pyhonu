@@ -55,6 +55,7 @@
     "filterwarnings",
     "fspath",
     "genpkey",
+    "getfixturevalue",
     "hostport",
     "packb",
     "paramgen",

@@ -31,6 +31,7 @@ from .request import (
     decode_status,
     request_timeout,
 )
+from .transport import PreferTransport, AsyncPreferTransport
 from .exceptions import (
     APIError,
     NotReady,
@@ -166,7 +167,9 @@ class Client(BaseClient):
     The client speaks only HTTP/2: with TLS 1.3 for every tlsmode except disable, and
     in cleartext with prior knowledge for tlsmode=disable. prefer and require encrypt
     without verifying the replica's certificate; verify and mutual verify it, and
-    mutual presents a client certificate (see honu.tls).
+    mutual presents a client certificate (see honu.tls). prefer falls back to
+    cleartext if the replica does not have TLS, which it checks with a TLS handshake
+    before the first request (see honu.transport).
 
     The certificate files can be given as arguments: tls_chain, a Honu certificate
     chain with the client's certificate, its CAs, and its key; or tls_cert and
@@ -214,6 +217,8 @@ class Client(BaseClient):
             ssl_context=ssl_context,
             custom_transport=transport is not None,
         )
+        if self.tls_mode is TLSMode.PREFER and self.ssl_context is not None:
+            transport = PreferTransport(self.ssl_context)
         self._http = httpx.Client(
             http1=False,
             http2=True,
@@ -324,6 +329,8 @@ class AsyncClient(BaseClient):
             ssl_context=ssl_context,
             custom_transport=transport is not None,
         )
+        if self.tls_mode is TLSMode.PREFER and self.ssl_context is not None:
+            transport = AsyncPreferTransport(self.ssl_context)
         self._http = httpx.AsyncClient(
             http1=False,
             http2=True,
