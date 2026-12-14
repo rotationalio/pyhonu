@@ -8,6 +8,30 @@
 # The replica serves cleartext HTTP/2 by default. To serve TLS, set HONU_TLS_CHAIN_PATH
 # to the certificate chain that scripts/devcerts.sh generates, and set
 # HONU_TLS_VERIFY_CLIENTS=true to also require client certificates (mutual TLS).
+#
+# The integration profile adds three replicas for the integration tests, one for
+# each TLS mode, on ports 3265 (cleartext), 3266 (TLS), and 3267 (mutual TLS). They
+# keep their databases in memory, so each starts empty, and read the certificates
+# from tmp/honudb/certs. See "Run the integration tests" in README.md:
+#
+#   docker compose --profile integration up -d
+
+# The settings that the integration replicas share.
+x-integration: &integration
+  image: rotationalio/honu:${HONU_VERSION:-v0.6.0}
+  profiles: [integration]
+  tmpfs:
+    - /var/lib/honu
+  volumes:
+    - ./tmp/honudb/certs:/certs:ro
+
+x-integration-environment: &integration-environment
+  HONU_PID: 1
+  HONU_REGION: localhost
+  HONU_LOG_LEVEL: ${HONU_LOG_LEVEL:-info}
+  HONU_CONSOLE_LOG: "true"
+  HONU_STORE_DATA_PATH: /var/lib/honu/honu.db
+
 services:
   honudb:
     image: rotationalio/honu:${HONU_VERSION:-v0.6.0}
@@ -24,3 +48,27 @@ services:
       HONU_TLS_VERIFY_CLIENTS: ${HONU_TLS_VERIFY_CLIENTS:-false}
     volumes:
       - ./tmp/honudb:/data
+
+  honudb-cleartext:
+    <<: *integration
+    ports:
+      - "127.0.0.1:3265:3264"
+    environment:
+      <<: *integration-environment
+
+  honudb-tls:
+    <<: *integration
+    ports:
+      - "127.0.0.1:3266:3264"
+    environment:
+      <<: *integration-environment
+      HONU_TLS_CHAIN_PATH: /certs/honudb.pem
+
+  honudb-mutual:
+    <<: *integration
+    ports:
+      - "127.0.0.1:3267:3264"
+    environment:
+      <<: *integration-environment
+      HONU_TLS_CHAIN_PATH: /certs/honudb.pem
+      HONU_TLS_VERIFY_CLIENTS: "true"

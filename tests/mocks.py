@@ -2,6 +2,7 @@
 Helpers and test cases that the tests of the blocking and the asyncio clients share.
 """
 
+import os
 import ssl
 
 from pathlib import Path
@@ -19,6 +20,18 @@ from honu.exceptions import (
 )
 
 DSN = "honu://localhost?tlsmode=disable"
+
+# Set to 1 to run the integration tests against the replicas of docker compose (see
+# "Run the integration tests" in README.md); without it they are skipped.
+INTEGRATION_ENV = "HONU_INTEGRATION"
+
+
+def integration_enabled() -> bool:
+    """
+    Returns True if HONU_INTEGRATION switches on the integration tests.
+    """
+    return os.environ.get(INTEGRATION_ENV, "").strip().lower() in {"1", "true", "yes"}
+
 
 # The test certificates (see tests/testdata/README.md): each folder has its own CA.
 TESTDATA = Path(__file__).parent / "testdata"

@@ -126,6 +126,30 @@ HONU_TLS_CHAIN_PATH=/data/certs/honudb.pem HONU_TLS_VERIFY_CLIENTS=true docker c
 
 Running `docker compose up -d` again without the variables switches the replica back to cleartext. Set `HONU_VERSION` to run another HonuDB release, such as `HONU_VERSION=v0.6.0`.
 
+### Run the integration tests
+
+The integration tests in `tests/integration` run both clients against real HonuDB replicas, one for each TLS mode. `uv run pytest` skips them unless `HONU_INTEGRATION=1` is set. The `integration` profile of docker compose starts the replicas, which keep their databases in memory and use the certificates of `scripts/devcerts.sh`:
+
+| Replica | Port | Connect with |
+| --- | --- | --- |
+| `honudb-cleartext` | 3265 | `tlsmode=disable` |
+| `honudb-tls` | 3266 | `tlsmode=verify`, trusting `ca.pem` |
+| `honudb-mutual` | 3267 | `tlsmode=mutual`, with `client.pem` |
+
+```bash
+# Generate the certificates once, then start the replicas
+scripts/devcerts.sh
+docker compose --profile integration up -d
+
+# Run only the integration tests
+HONU_INTEGRATION=1 uv run pytest -m integration
+
+# Stop the replicas
+docker compose --profile integration down
+```
+
+Set `HONU_TEST_HOST` to reach the replicas on another host, and `HONU_TEST_CERTS` to use certificates from another folder than `tmp/honudb/certs`. Restart the replicas (`docker compose --profile integration restart`) to empty their databases.
+
 ### Release
 
 To release a new version, bump it in `pyproject.toml` (for example with `uv version --bump minor`), then change `__version__` in `honu/__init__.py` to match. A test fails if the two disagree.
