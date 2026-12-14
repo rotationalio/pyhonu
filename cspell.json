@@ -19,6 +19,7 @@
     "Bengfort",
     "Bilbro",
     "Crockford",
+    "dataclasses",
     "HMAC",
     "honu",
     "honudb",
