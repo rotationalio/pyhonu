@@ -23,16 +23,20 @@ import msgpack
 __all__ = [
     "AlreadyExists",
     "APIError",
+    "CertificateConflict",
+    "CertificateKeyPair",
     "ClientClosed",
     "ConfigurationError",
     "Deleted",
     "ErrorDetail",
     "HonuError",
+    "InvalidCertificate",
     "InvalidDSN",
     "InvalidReply",
     "InvalidTimeout",
     "InvalidTLSMode",
     "MutualTLSCertificate",
+    "NoCACertificates",
     "NotFound",
     "NotReady",
     "RequestFailed",
@@ -127,6 +131,50 @@ class MutualTLSCertificate(ConfigurationError):
     """
 
     default_message = "tlsmode=mutual requires a client certificate"
+
+
+class CertificateKeyPair(ConfigurationError):
+    """
+    A client certificate was given without its key, or a key without its certificate.
+    """
+
+    default_message = "tlscert and tlskey must be set together"
+
+
+class CertificateConflict(ConfigurationError):
+    """
+    A certificate chain and a separate client certificate and key were both given in
+    the same place (the arguments, the DSN, or the environment).
+    """
+
+    default_message = "tlschain cannot be combined with tlscert and tlskey"
+
+
+class NoCACertificates(ConfigurationError):
+    """
+    The CA bundle has no certificates in PEM format.
+    """
+
+    default_message = "the CA bundle has no PEM certificates"
+
+
+class InvalidCertificate(ConfigurationError):
+    """
+    A certificate file is missing, cannot be read, or is not in the expected format.
+    The message names the file.
+    """
+
+    default_message = "could not load the certificate files"
+
+
+class TLSOptionsConflict(ConfigurationError):
+    """
+    TLS options were given that cannot be used together: an ssl_context with the
+    certificate arguments or the DSN's certificate options, or a transport with any
+    TLS option. The message names the options.
+    """
+
+    default_message = "the TLS options cannot be used together"
 
 
 ##########################################################################

@@ -34,8 +34,10 @@ from honu.exceptions import (
 )
 
 
-def mock_client(handler: Replies, dsn: str = DSN, **kwargs: float | None) -> Client:
-    return Client(dsn, transport=httpx.MockTransport(handler), **kwargs)
+def mock_client(
+    handler: Replies, dsn: str = DSN, timeout: float | None = None
+) -> Client:
+    return Client(dsn, timeout=timeout, transport=httpx.MockTransport(handler))
 
 
 ##########################################################################

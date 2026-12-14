@@ -7,6 +7,7 @@ coroutines. Both build their requests and handle the replies with honu.request, 
 only sending the requests and waiting differ between them.
 """
 
+import ssl
 import time
 import asyncio
 import logging
@@ -19,6 +20,8 @@ import httpx
 
 from .api import StatusReply
 from .dsn import DSN, TLSMode, parse_dsn
+from .tls import configure_tls
+from .certs import PathLike, CertFiles
 from .request import (
     STATUS_PATH,
     WAIT_FOR_READY_TIMEOUT,
@@ -28,11 +31,23 @@ from .request import (
     decode_status,
     request_timeout,
 )
-from .exceptions import APIError, NotReady, ClientClosed, RequestFailed
+from .transport import PreferTransport, AsyncPreferTransport
+from .exceptions import (
+    APIError,
+    NotReady,
+    ClientClosed,
+    RequestFailed,
+    TLSOptionsConflict,
+)
 
 __all__ = ["AsyncClient", "Client"]
 
 logger = logging.getLogger("honu")
+
+TRANSPORT_CONFLICT = (
+    "transport cannot be combined with ssl_context, the tls_chain, tls_cert, tls_key, "
+    "and tls_ca_cert arguments, or the dsn's certificate options"
+)
 
 # The clock and the sleeps of wait_for_ready, which the tests replace.
 monotonic = time.monotonic
@@ -47,10 +62,43 @@ class BaseClient:
 
     dsn: DSN
     timeout: float | None
+    ssl_context: ssl.SSLContext | None
 
-    def __init__(self, dsn: str | DSN, *, timeout: float | None = None) -> None:
+    def __init__(
+        self,
+        dsn: str | DSN,
+        *,
+        timeout: float | None = None,
+        tls_chain: PathLike | None = None,
+        tls_cert: PathLike | None = None,
+        tls_key: PathLike | None = None,
+        tls_ca_cert: PathLike | None = None,
+        ssl_context: ssl.SSLContext | None = None,
+        custom_transport: bool = False,
+    ) -> None:
         self.dsn = parse_dsn(dsn) if isinstance(dsn, str) else dsn
         self.timeout = request_timeout(self.dsn, timeout)
+
+        arguments = CertFiles.from_arguments(
+            chain=tls_chain, cert=tls_cert, key=tls_key, ca_cert=tls_ca_cert
+        )
+        if custom_transport:
+            # The transport makes its own connections and would silently ignore the
+            # TLS options; the environment is ignored too.
+            options = CertFiles.from_dsn(self.dsn)
+            if ssl_context is not None or not (arguments.empty() and options.empty()):
+                raise TLSOptionsConflict(TRANSPORT_CONFLICT)
+            self.ssl_context = None
+        else:
+            self.ssl_context = configure_tls(self.dsn, arguments, ssl_context)
+
+    @property
+    def _verify(self) -> ssl.SSLContext | bool:
+        """
+        The verify argument of httpx: the SSL context, or False in cleartext (so that
+        httpx does not load its own CAs for a connection without TLS).
+        """
+        return self.ssl_context if self.ssl_context is not None else False
 
     @property
     def endpoint(self) -> str:
@@ -116,10 +164,22 @@ class Client(BaseClient):
     A client of a Honu replica, created from a DSN such as
     ``honu://localhost:3264?tlsmode=verify`` (see honu.dsn).
 
-    The client speaks only HTTP/2: with TLS for every tlsmode except disable, and in
-    cleartext with prior knowledge for tlsmode=disable. Until TLS can be configured,
-    every tlsmode except disable verifies the server's certificate against the
-    system's certificate authorities.
+    The client speaks only HTTP/2: with TLS 1.3 for every tlsmode except disable, and
+    in cleartext with prior knowledge for tlsmode=disable. prefer and require encrypt
+    without verifying the replica's certificate; verify and mutual verify it, and
+    mutual presents a client certificate (see honu.tls). prefer falls back to
+    cleartext if the replica does not have TLS, which it checks with a TLS handshake
+    before the first request (see honu.transport).
+
+    The certificate files can be given as arguments: tls_chain, a Honu certificate
+    chain with the client's certificate, its CAs, and its key; or tls_cert and
+    tls_key; and tls_ca_cert, the CAs that verify the replica instead of the system's.
+    Arguments win over the DSN's options (tlschain, tlscert, tlskey, and tlscacert),
+    which win over the environment (see honu.certs)::
+
+        client = honu.Client("honu://db.example.com?tlsmode=mutual", tls_chain="me.pem")
+
+    Or ssl_context replaces the client's SSL context, and is used as it is.
 
     Each request has the timeout of the DSN, which the timeout argument overrides; 0
     means no timeout, which is the default. The timeout limits each step of a request
@@ -132,7 +192,7 @@ class Client(BaseClient):
             print(client.status())
 
     The transport argument replaces the HTTP transport, for example with an
-    ``httpx.MockTransport`` in tests.
+    ``httpx.MockTransport`` in tests; it cannot be combined with TLS options.
     """
 
     def __init__(
@@ -140,12 +200,29 @@ class Client(BaseClient):
         dsn: str | DSN,
         *,
         timeout: float | None = None,
+        tls_chain: PathLike | None = None,
+        tls_cert: PathLike | None = None,
+        tls_key: PathLike | None = None,
+        tls_ca_cert: PathLike | None = None,
+        ssl_context: ssl.SSLContext | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        super().__init__(dsn, timeout=timeout)
+        super().__init__(
+            dsn,
+            timeout=timeout,
+            tls_chain=tls_chain,
+            tls_cert=tls_cert,
+            tls_key=tls_key,
+            tls_ca_cert=tls_ca_cert,
+            ssl_context=ssl_context,
+            custom_transport=transport is not None,
+        )
+        if self.tls_mode is TLSMode.PREFER and self.ssl_context is not None:
+            transport = PreferTransport(self.ssl_context)
         self._http = httpx.Client(
             http1=False,
             http2=True,
+            verify=self._verify,
             timeout=self.timeout,
             transport=transport,
         )
@@ -227,8 +304,7 @@ class AsyncClient(BaseClient):
         async with honu.AsyncClient("honu://localhost?tlsmode=disable") as client:
             print(await client.status())
 
-    The transport argument replaces the HTTP transport, for example with an
-    ``httpx.MockTransport`` in tests.
+    The TLS options and the transport argument are those of Client.
     """
 
     def __init__(
@@ -236,12 +312,29 @@ class AsyncClient(BaseClient):
         dsn: str | DSN,
         *,
         timeout: float | None = None,
+        tls_chain: PathLike | None = None,
+        tls_cert: PathLike | None = None,
+        tls_key: PathLike | None = None,
+        tls_ca_cert: PathLike | None = None,
+        ssl_context: ssl.SSLContext | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        super().__init__(dsn, timeout=timeout)
+        super().__init__(
+            dsn,
+            timeout=timeout,
+            tls_chain=tls_chain,
+            tls_cert=tls_cert,
+            tls_key=tls_key,
+            tls_ca_cert=tls_ca_cert,
+            ssl_context=ssl_context,
+            custom_transport=transport is not None,
+        )
+        if self.tls_mode is TLSMode.PREFER and self.ssl_context is not None:
+            transport = AsyncPreferTransport(self.ssl_context)
         self._http = httpx.AsyncClient(
             http1=False,
             http2=True,
+            verify=self._verify,
             timeout=self.timeout,
             transport=transport,
         )
@@ -278,6 +371,13 @@ class AsyncClient(BaseClient):
             return await self._http.send(request)
         except httpx.TransportError as err:
             raise RequestFailed.from_error(err) from err
+        except ssl.SSLError as err:
+            # httpcore's asyncio backend does not wrap a TLS error after the handshake,
+            # such as the alert of a replica that requires a client certificate (TLS
+            # 1.3 sends it after the handshake); its blocking backend raises ReadError.
+            error = httpx.ReadError(str(err), request=request)
+            error.__cause__ = err
+            raise RequestFailed.from_error(error) from error
 
     async def close(self) -> None:
         """

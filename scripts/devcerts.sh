@@ -13,25 +13,53 @@
 #   client.pem   the client certificate chain, in the same format as honudb.pem
 #
 # The replica's certificate is valid for localhost, 127.0.0.1, ::1, and honudb (the
-# name of the docker compose service). Run with --force to replace existing
-# certificates.
+# name of the docker compose service). The certificates are valid for 365 days.
 #
-# Usage: scripts/devcerts.sh [--force]
+# Options:
+#
+#   --force          replace the certificates if they already exist
+#   --out DIR        write the certificates to DIR instead of tmp/honudb/certs
+#   --days N         make the certificates valid for N days instead of 365
+#   --ca-name NAME   name the CA NAME instead of "pyhonu development CA"; give each
+#                    set of certificates its own name, since OpenSSL finds the CA that
+#                    issued a certificate by its name
+#
+# Usage: scripts/devcerts.sh [--force] [--out DIR] [--days N] [--ca-name NAME]
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CERTS="$ROOT/tmp/honudb/certs"
 DAYS=365
+CA_NAME="pyhonu development CA"
+FORCE=false
+FILES=(ca.pem honudb.pem client.crt client.key client.pem)
 
-if [[ "${1:-}" == "--force" ]]; then
-    rm -rf "$CERTS"
-elif [[ -n "${1:-}" ]]; then
-    echo "usage: $0 [--force]" >&2
+usage() {
+    echo "usage: $0 [--force] [--out DIR] [--days N] [--ca-name NAME]" >&2
     exit 2
-elif [[ -e "$CERTS/ca.pem" ]]; then
-    echo "certificates already exist in $CERTS; run with --force to replace them" >&2
-    exit 1
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --force) FORCE=true; shift ;;
+        --out) [[ $# -ge 2 ]] || usage; CERTS="$2"; shift 2 ;;
+        --days) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage; DAYS="$2"; shift 2 ;;
+        --ca-name) [[ -n "${2:-}" && "$2" != */* ]] || usage; CA_NAME="$2"; shift 2 ;;
+        *) usage ;;
+    esac
+done
+
+if [[ -e "$CERTS/ca.pem" ]]; then
+    if [[ "$FORCE" != true ]]; then
+        echo "certificates already exist in $CERTS; run with --force to replace them" >&2
+        exit 1
+    fi
+
+    # Remove only the files this script writes, since --out may be any folder.
+    for file in "${FILES[@]}"; do
+        rm -f "$CERTS/$file"
+    done
 fi
 
 mkdir -p "$CERTS"
@@ -63,7 +91,7 @@ EOF
 # The certificate authority.
 new_key "$WORK/ca.key"
 openssl req -new -x509 -key "$WORK/ca.key" -days "$DAYS" -sha256 \
-    -subj "/O=pyhonu development/CN=pyhonu development CA" \
+    -subj "/O=pyhonu development/CN=$CA_NAME" \
     -addext "basicConstraints = critical, CA:TRUE" \
     -addext "keyUsage = critical, keyCertSign, cRLSign" \
     -out "$CERTS/ca.pem"
