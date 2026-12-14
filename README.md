@@ -29,6 +29,43 @@ async with honu.AsyncClient("honu://localhost?tlsmode=disable") as client:
     print(await client.status())
 ```
 
+### TLS
+
+The client speaks only HTTP/2, and uses TLS 1.3 or later in every mode except `disable`. The `tlsmode` option sets how it connects:
+
+| `tlsmode` | Connection |
+| --- | --- |
+| `disable` | Cleartext. |
+| `prefer` | TLS without verifying the replica's certificate, or cleartext if the replica does not have TLS. The default. |
+| `require` | TLS without verifying the replica's certificate. |
+| `verify` | TLS, verifying the replica's certificate and hostname. |
+| `mutual` | Like `verify`, and the client presents its own certificate. |
+
+`prefer` tries a TLS handshake before the first request, and remembers whether it worked. `verify` and `mutual` trust the system's certificate authorities unless you give a CA bundle.
+
+Give the certificates as keyword arguments, DSN options, or environment variables:
+
+| Certificate | Argument | DSN option | Environment variable |
+| --- | --- | --- | --- |
+| A Honu certificate chain (the client certificate, its CAs, and its key) | `tls_chain` | `tlschain` | `HONU_CLIENT_TLS_CHAIN` |
+| A client certificate, in PEM format | `tls_cert` | `tlscert` | `HONU_CLIENT_TLS_CERT` |
+| The client certificate's key, in PEM format | `tls_key` | `tlskey` | `HONU_CLIENT_TLS_KEY` |
+| A CA bundle that replaces the system's CAs | `tls_ca_cert` | `tlscacert` | `HONU_CLIENT_TLS_CA_CERT` |
+
+A chain is the simplest choice: the client presents its certificate and trusts its CAs. `tls_cert` and `tls_key` go together, and cannot be combined with a chain from the same source. A CA bundle replaces the chain's CAs.
+
+```python
+# Mutual TLS with a certificate chain
+client = honu.Client("honu://db.example.com?tlsmode=mutual", tls_chain="client.pem")
+
+# Verify the replica with your own CA, set in the DSN
+client = honu.Client("honu://db.example.com?tlsmode=verify&tlscacert=/etc/honu/ca.pem")
+```
+
+Arguments win over DSN options, which win over environment variables, so a deployed program can be configured without code changes. The client certificate and the CAs are chosen separately: for example, the certificate can come from the arguments and the CAs from the environment. With `tlsmode=disable`, certificate arguments and options raise `honu.TLSDisabled`, and the environment variables are ignored.
+
+To configure TLS yourself, pass an `ssl.SSLContext` as `ssl_context`. The client uses it as it is, ignores the environment variables, and raises `honu.TLSOptionsConflict` if you also give certificate arguments or options.
+
 Every exception the client raises subclasses `honu.HonuError`. A reply that is not 2xx raises a `honu.APIError`, such as `honu.NotFound` for 404, and a replica that cannot be reached raises `honu.RequestFailed`, whose `error` attribute is the underlying httpx exception.
 
 ## Development
@@ -80,10 +117,10 @@ The replica's certificate is valid for `localhost`, `127.0.0.1`, and `::1`. Run 
 ```bash
 scripts/devcerts.sh
 
-# Serve TLS (connect with honu://localhost?tlsmode=verify, trusting ca.pem)
+# Serve TLS (connect with honu://localhost?tlsmode=verify&tlscacert=tmp/honudb/certs/ca.pem)
 HONU_TLS_CHAIN_PATH=/data/certs/honudb.pem docker compose up -d
 
-# Serve mutual TLS (connect with honu://localhost?tlsmode=mutual and the client certificate)
+# Serve mutual TLS (connect with honu://localhost?tlsmode=mutual&tlschain=tmp/honudb/certs/client.pem)
 HONU_TLS_CHAIN_PATH=/data/certs/honudb.pem HONU_TLS_VERIFY_CLIENTS=true docker compose up -d
 ```
 

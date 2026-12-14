@@ -148,6 +148,31 @@ async def test_async_client_status_fails(
             await c.status()
 
 
+def test_client_certificate_required(mutual: Server):
+    """
+    A replica that requires a client certificate rejects the client after the TLS 1.3
+    handshake, so the client reads the alert in reply to its request.
+    """
+    client = Client(mutual.dsn("require"), timeout=TIMEOUT)
+    with client, pytest.raises(RequestFailed, match="CERTIFICATE_REQUIRED") as info:
+        client.status()
+    assert isinstance(info.value.error, httpx.ReadError)
+
+
+@pytest.mark.anyio
+async def test_async_client_certificate_required(mutual: Server):
+    """
+    httpcore's asyncio backend raises the TLS alert as ssl.SSLError, which the client
+    wraps in RequestFailed with an httpx.ReadError, as its blocking backend does.
+    """
+    async with AsyncClient(mutual.dsn("require"), timeout=TIMEOUT) as client:
+        with pytest.raises(RequestFailed, match="CERTIFICATE_REQUIRED") as info:
+            await client.status()
+    assert isinstance(info.value.error, httpx.ReadError)
+    assert info.value.__cause__ is info.value.error
+    assert isinstance(info.value.error.__cause__, ssl.SSLError)
+
+
 ##########################################################################
 ## tlsmode=prefer
 ##########################################################################

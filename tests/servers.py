@@ -6,6 +6,7 @@ Each server runs in a thread on a free port of 127.0.0.1.
 
 import ssl
 import json
+import time
 import socket
 import threading
 import contextlib
@@ -25,6 +26,7 @@ from mocks import STATUS
 type Handler = Callable[[socket.socket], None]
 
 ACCEPT_INTERVAL = 0.05
+REJECT_DELAY = 0.5
 
 
 class Server:
@@ -85,12 +87,22 @@ def replica(context: ssl.SSLContext | None = None) -> Handler:
     with the replica's status.
 
     Like a Go replica, the cleartext server sends its settings first, so a client
-    that starts a TLS handshake receives bytes that are not TLS.
+    that starts a TLS handshake receives bytes that are not TLS. And a TLS server
+    that rejects a client certificate keeps the connection open for a moment after
+    its alert, so the client finishes its TLS 1.3 handshake, sends its request, and
+    reads the alert in reply.
     """
 
     def handle(conn: socket.socket) -> None:
         if context is not None:
-            conn = context.wrap_socket(conn, server_side=True)
+            conn = context.wrap_socket(
+                conn, server_side=True, do_handshake_on_connect=False
+            )
+            try:
+                conn.do_handshake()
+            except ssl.SSLError:
+                time.sleep(REJECT_DELAY)
+                raise
         serve_http2(conn)
 
     return handle

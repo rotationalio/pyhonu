@@ -371,6 +371,13 @@ class AsyncClient(BaseClient):
             return await self._http.send(request)
         except httpx.TransportError as err:
             raise RequestFailed.from_error(err) from err
+        except ssl.SSLError as err:
+            # httpcore's asyncio backend does not wrap a TLS error after the handshake,
+            # such as the alert of a replica that requires a client certificate (TLS
+            # 1.3 sends it after the handshake); its blocking backend raises ReadError.
+            error = httpx.ReadError(str(err), request=request)
+            error.__cause__ = err
+            raise RequestFailed.from_error(error) from error
 
     async def close(self) -> None:
         """
