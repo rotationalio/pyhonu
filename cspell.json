@@ -4,6 +4,9 @@
   "language": "en",
   "useGitignore": true,
   "enableGlobDot": true,
+  "ignoreRegExpList": [
+    "\\b[0-9A-HJKMNP-TV-Z]{26}\\b"
+  ],
   "ignorePaths": [
     ".git/**",
     ".gitignore",
@@ -16,6 +19,7 @@
     "Bengfort",
     "Bilbro",
     "Crockford",
+    "dataclasses",
     "HMAC",
     "honu",
     "honudb",
@@ -25,6 +29,7 @@
     "Konstantinos",
     "Lamport",
     "lani",
+    "OAEP",
     "pycodestyle",
     "pyflakes",
     "pyupgrade",
@@ -56,8 +61,10 @@
     "fspath",
     "genpkey",
     "getfixturevalue",
+    "HJKMNP",
     "hostport",
     "modifyitems",
+    "omitempty",
     "packb",
     "paramgen",
     "pkeyopt",
@@ -78,6 +85,7 @@
     "uvarints",
     "varint",
     "varints",
-    "venv"
+    "venv",
+    "Vjcm"
   ]
 }

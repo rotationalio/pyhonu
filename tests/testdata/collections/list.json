@@ -1,0 +1,89 @@
+[
+  {
+    "id": "5M22SJZQ5TS0P53BPPCJAJ2ER6",
+    "name": "ducks",
+    "version": {
+      "scalar": "1.2",
+      "region": "localhost",
+      "parent": "1.1",
+      "created": "2026-12-14T02:49:12.864979583Z"
+    },
+    "owner": "01KCDH9B8XQ0A1N7V5JZQ2R3S4",
+    "group": "01KCDH9B8XQ0A1N7V5JZQ2R3S5",
+    "permissions": 4,
+    "acl": [
+      {
+        "client_id": "01KCDH9B8XQ0A1N7V5JZQ2R3S6",
+        "permissions": 7
+      }
+    ],
+    "write_regions": [
+      "localhost"
+    ],
+    "publisher": {
+      "publisher_id": "01KCDH9B8XQ0A1N7V5JZQ2R3S7",
+      "client_id": "01KCDH9B8XQ0A1N7V5JZQ2R3S6",
+      "ipaddr": "192.0.2.10",
+      "user_agent": "pyhonu/0.1.0"
+    },
+    "schema": {
+      "name": "duck",
+      "major": 1,
+      "minor": 2,
+      "patch": 3
+    },
+    "encryption": {
+      "public_key_id": "key-1",
+      "encryption_key": "c2VjcmV0",
+      "hmac_secret": "aG1hYw==",
+      "signature": "c2ln",
+      "sealing_algorithm": "RSA_OAEP_SHA512",
+      "encryption_algorithm": "AES256_GCM",
+      "signature_algorithm": "HMAC_SHA256"
+    },
+    "compression": {
+      "algorithm": "GZIP",
+      "level": 5
+    },
+    "flags": 1,
+    "indexes": [
+      {
+        "id": "6ZHPJ8Z77H43XQT8XBY85KCH4X",
+        "name": "email",
+        "type": "UNIQUE",
+        "field": {
+          "name": "email",
+          "type": "STRING",
+          "collection": "00000000000000000000000000"
+        },
+        "ref": null
+      },
+      {
+        "id": "6HQQ0840E0DKF4WF6PDEB5G3ZF",
+        "name": "breed",
+        "type": "INDEX",
+        "field": {
+          "name": "breed",
+          "type": "STRING",
+          "collection": "00000000000000000000000000"
+        },
+        "ref": null
+      }
+    ],
+    "created": "2026-12-14T02:49:12.862587083Z",
+    "modified": "2026-12-14T02:49:12.864979583Z"
+  },
+  {
+    "id": "73ET30FFSM668RKGDGTBA6ZQ1M",
+    "name": "geese",
+    "version": {
+      "scalar": "1.1",
+      "region": "localhost",
+      "created": "2026-12-14T02:49:12.866745791Z"
+    },
+    "owner": "00000000000000000000000000",
+    "group": "00000000000000000000000000",
+    "created": "2026-12-14T02:49:12.866745791Z",
+    "modified": "2026-12-14T02:49:12.866745791Z"
+  }
+]

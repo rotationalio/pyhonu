@@ -18,7 +18,7 @@
 
 # The settings that the integration replicas share.
 x-integration: &integration
-  image: rotationalio/honu:${HONU_VERSION:-v0.6.0}
+  image: rotationalio/honu:${HONU_VERSION:-v0.7.0}
   profiles: [integration]
   tmpfs:
     - /var/lib/honu
@@ -34,7 +34,7 @@ x-integration-environment: &integration-environment
 
 services:
   honudb:
-    image: rotationalio/honu:${HONU_VERSION:-v0.6.0}
+    image: rotationalio/honu:${HONU_VERSION:-v0.7.0}
     ports:
       - "127.0.0.1:3264:3264"
     environment:

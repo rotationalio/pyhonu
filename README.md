@@ -29,6 +29,30 @@ async with honu.AsyncClient("honu://localhost?tlsmode=disable") as client:
     print(await client.status())
 ```
 
+### Collections
+
+A collection holds objects, and is named by its unique name or by the ID the replica gives it. The client lists, creates, retrieves, updates, and drops collections:
+
+```python
+with honu.Client("honu://localhost?tlsmode=disable") as client:
+    ducks = client.create_collection("ducks")
+    print(ducks.id, ducks.version)
+
+    # Retrieve a collection by its name or its ID
+    ducks = client.retrieve_collection("ducks")
+
+    # Update a collection, found by its ID or else its name; names cannot change
+    ducks = client.update_collection(honu.Collection("ducks", permissions=6))
+
+    for collection in client.list_collections():
+        print(collection)
+
+    # Drop the collection and all its objects
+    client.delete_collection("ducks")
+```
+
+Collections are frozen dataclasses: to change one, make a new one with `dataclasses.replace`. `create_collection` takes a name or a `honu.Collection` with more metadata. Creating a collection that exists raises `honu.AlreadyExists`, and a collection that does not exist raises `honu.NotFound`.
+
 ### TLS
 
 The client speaks only HTTP/2, and uses TLS 1.3 or later in every mode except `disable`. The `tlsmode` option sets how it connects:

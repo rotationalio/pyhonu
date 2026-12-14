@@ -1,0 +1,653 @@
+"""
+The metadata types of a Honu replica, as defined in pkg/metadata of rotationalio/honu:
+collections and the types they are made of.
+
+Each type decodes itself from the JSON of a reply with ``from_json`` and encodes itself
+for a request with ``to_json``. The types are frozen dataclasses; use
+``dataclasses.replace`` to change a field, for example before updating a collection::
+
+    collection = client.retrieve_collection("ducks")
+    client.update_collection(dataclasses.replace(collection, permissions=6))
+
+The Python types differ from Go's in three ways:
+
+- An unset ULID (the zero ULID, all zeros) and an unset time (Go's zero time) are
+  None. Set ULIDs are strings of 26 characters.
+- Times are timezone-aware datetimes, which hold microseconds, so the nanoseconds of
+  a replica's times are cut off.
+- Lists are tuples, so that the types can be frozen.
+
+When encoding, fields that are None, empty, zero, or false are left out, as Go leaves
+out its omitempty fields; the replica treats a missing field as its zero value.
+"""
+
+import base64
+import binascii
+
+from enum import StrEnum
+from typing import Any, Self
+from datetime import UTC, datetime
+from dataclasses import dataclass
+from collections.abc import Mapping, Callable
+
+from .exceptions import InvalidReply
+
+__all__ = [
+    "AccessControl",
+    "Collection",
+    "Compression",
+    "CompressionAlgorithm",
+    "Encryption",
+    "EncryptionAlgorithm",
+    "Field",
+    "FieldType",
+    "Index",
+    "IndexType",
+    "Publisher",
+    "Scalar",
+    "SchemaVersion",
+    "Version",
+]
+
+# The zero ULID, which Go sends for a ULID that is not set.
+ZERO_ULID = "0" * 26
+ULID_LENGTH = 26
+
+# Go's zero time, which it sends for a time that is not set.
+ZERO_TIME_PREFIX = "0001-01-01T00:00:00"
+
+type JSONObject = dict[str, Any]
+
+
+##########################################################################
+## Enums
+##########################################################################
+
+
+class CompressionAlgorithm(StrEnum):
+    """
+    How the documents of a collection are compressed.
+    """
+
+    NONE = "NONE"
+    GZIP = "GZIP"
+    COMPRESS = "COMPRESS"
+    DEFLATE = "DEFLATE"
+    BROTLI = "BROTLI"
+
+
+class EncryptionAlgorithm(StrEnum):
+    """
+    How the documents of a collection are encrypted, sealed, or signed.
+    """
+
+    PLAINTEXT = "PLAINTEXT"
+    AES256_GCM = "AES256_GCM"
+    AES192_GCM = "AES192_GCM"
+    AES128_GCM = "AES128_GCM"
+    HMAC_SHA256 = "HMAC_SHA256"
+    RSA_OAEP_SHA512 = "RSA_OAEP_SHA512"
+
+
+class IndexType(StrEnum):
+    """
+    How an index maps the values of a field to objects. Only UNIQUE and INDEX are
+    supported by v1 replicas; the other types are reserved.
+    """
+
+    UNKNOWN = "UNKNOWN"
+    UNIQUE = "UNIQUE"
+    INDEX = "INDEX"
+    FOREIGN_KEY = "FOREIGN_KEY"
+    VECTOR = "VECTOR"
+    SEARCH = "SEARCH"
+    BLOOM = "BLOOM"
+
+
+class FieldType(StrEnum):
+    """
+    The type that the values of an indexed field are compared as.
+    """
+
+    UNKNOWN = "UNKNOWN"
+    STRING = "STRING"
+    BLOB = "BLOB"
+    ULID = "ULID"
+    UUID = "UUID"
+    INT = "INT"
+    UINT = "UINT"
+    FLOAT = "FLOAT"
+    TIME = "TIME"
+    BOOL = "BOOL"
+    VECTOR = "VECTOR"
+
+
+##########################################################################
+## Versions
+##########################################################################
+
+
+@dataclass(frozen=True, order=True)
+class Scalar:
+    """
+    A Lamport scalar: the process ID of the replica that wrote a version, and the
+    version number. It is written as "pid.vid", such as "1.2".
+    """
+
+    pid: int
+    vid: int
+
+    def __str__(self) -> str:
+        return f"{self.pid}.{self.vid}"
+
+    @classmethod
+    def parse(cls, value: str) -> Self:
+        """
+        Returns the scalar written as "pid.vid", or raises InvalidReply.
+        """
+        pid, sep, vid = value.partition(".")
+        if not (sep and pid.isdigit() and vid.isdigit()):
+            raise invalid(f'a version scalar must be "pid.vid", not {value!r}')
+        return cls(pid=int(pid), vid=int(vid))
+
+
+@dataclass(frozen=True)
+class Version:
+    """
+    A version of an object or a collection: its scalar, the region of the replica that
+    wrote it, the scalar of the version it replaced (its parent), whether it is a
+    tombstone of a deleted object or was destroyed, and when it was created.
+    """
+
+    scalar: Scalar
+    region: str = ""
+    parent: Scalar | None = None
+    tombstone: bool = False
+    destroyed: bool = False
+    created: datetime | None = None
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        reader = Reader(data, "version")
+        parent = reader.string("parent")
+        return cls(
+            scalar=Scalar.parse(reader.string("scalar", required=True)),
+            region=reader.string("region"),
+            parent=Scalar.parse(parent) if parent else None,
+            tombstone=reader.boolean("tombstone"),
+            destroyed=reader.boolean("destroyed"),
+            created=reader.time("created"),
+        )
+
+    def to_json(self) -> JSONObject:
+        return compact(
+            scalar=str(self.scalar),
+            region=self.region,
+            parent=str(self.parent) if self.parent else None,
+            tombstone=self.tombstone,
+            destroyed=self.destroyed,
+            created=encode_time(self.created),
+        )
+
+
+##########################################################################
+## Collection settings
+##########################################################################
+
+
+@dataclass(frozen=True)
+class AccessControl:
+    """
+    The permissions of a client on a collection.
+    """
+
+    client_id: str | None = None
+    permissions: int = 0
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        reader = Reader(data, "acl")
+        return cls(
+            client_id=reader.ulid("client_id"),
+            permissions=reader.integer("permissions"),
+        )
+
+    def to_json(self) -> JSONObject:
+        return compact(client_id=self.client_id, permissions=self.permissions)
+
+
+@dataclass(frozen=True)
+class Publisher:
+    """
+    Who published a collection: the publisher and client IDs, and the IP address and
+    user agent of the client.
+    """
+
+    publisher_id: str | None = None
+    client_id: str | None = None
+    ipaddr: str = ""
+    user_agent: str = ""
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        reader = Reader(data, "publisher")
+        return cls(
+            publisher_id=reader.ulid("publisher_id"),
+            client_id=reader.ulid("client_id"),
+            ipaddr=reader.string("ipaddr"),
+            user_agent=reader.string("user_agent"),
+        )
+
+    def to_json(self) -> JSONObject:
+        return compact(
+            publisher_id=self.publisher_id,
+            client_id=self.client_id,
+            ipaddr=self.ipaddr,
+            user_agent=self.user_agent,
+        )
+
+
+@dataclass(frozen=True)
+class SchemaVersion:
+    """
+    The name and semantic version of the schema of a collection's documents.
+    """
+
+    name: str
+    major: int = 0
+    minor: int = 0
+    patch: int = 0
+
+    def __str__(self) -> str:
+        return f"{self.name} v{self.major}.{self.minor}.{self.patch}"
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        reader = Reader(data, "schema")
+        return cls(
+            name=reader.string("name"),
+            major=reader.integer("major"),
+            minor=reader.integer("minor"),
+            patch=reader.integer("patch"),
+        )
+
+    def to_json(self) -> JSONObject:
+        # Go always sends every field of a schema version.
+        return {
+            "name": self.name,
+            "major": self.major,
+            "minor": self.minor,
+            "patch": self.patch,
+        }
+
+
+@dataclass(frozen=True)
+class Encryption:
+    """
+    How the documents of a collection are encrypted: the key IDs and keys, and the
+    algorithms. The keys are bytes, sent as base64 in JSON.
+    """
+
+    encryption_algorithm: EncryptionAlgorithm = EncryptionAlgorithm.PLAINTEXT
+    public_key_id: str = ""
+    encryption_key: bytes = b""
+    hmac_secret: bytes = b""
+    signature: bytes = b""
+    sealing_algorithm: EncryptionAlgorithm | None = None
+    signature_algorithm: EncryptionAlgorithm | None = None
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        reader = Reader(data, "encryption")
+        return cls(
+            encryption_algorithm=reader.enum(
+                "encryption_algorithm",
+                EncryptionAlgorithm,
+                EncryptionAlgorithm.PLAINTEXT,
+            ),
+            public_key_id=reader.string("public_key_id"),
+            encryption_key=reader.blob("encryption_key"),
+            hmac_secret=reader.blob("hmac_secret"),
+            signature=reader.blob("signature"),
+            sealing_algorithm=reader.optional_enum(
+                "sealing_algorithm", EncryptionAlgorithm
+            ),
+            signature_algorithm=reader.optional_enum(
+                "signature_algorithm", EncryptionAlgorithm
+            ),
+        )
+
+    def to_json(self) -> JSONObject:
+        return {
+            "encryption_algorithm": str(self.encryption_algorithm),
+            **compact(
+                public_key_id=self.public_key_id,
+                encryption_key=encode_blob(self.encryption_key),
+                hmac_secret=encode_blob(self.hmac_secret),
+                signature=encode_blob(self.signature),
+                sealing_algorithm=self.sealing_algorithm,
+                signature_algorithm=self.signature_algorithm,
+            ),
+        }
+
+
+@dataclass(frozen=True)
+class Compression:
+    """
+    How the documents of a collection are compressed, and the compression level.
+    """
+
+    algorithm: CompressionAlgorithm = CompressionAlgorithm.NONE
+    level: int = 0
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        reader = Reader(data, "compression")
+        return cls(
+            algorithm=reader.enum(
+                "algorithm", CompressionAlgorithm, CompressionAlgorithm.NONE
+            ),
+            level=reader.integer("level"),
+        )
+
+    def to_json(self) -> JSONObject:
+        return {"algorithm": str(self.algorithm), **compact(level=self.level)}
+
+
+##########################################################################
+## Indexes
+##########################################################################
+
+
+@dataclass(frozen=True)
+class Field:
+    """
+    A field of the documents that an index is computed from: its path (nested fields
+    are separated by dots, such as "address.country"), the type its values are
+    indexed as, and for the reference of a foreign key, the ID of its collection.
+    """
+
+    name: str
+    type: FieldType = FieldType.UNKNOWN
+    collection: str | None = None
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        reader = Reader(data, "field")
+        return cls(
+            name=reader.string("name"),
+            type=reader.enum("type", FieldType, FieldType.UNKNOWN),
+            collection=reader.ulid("collection"),
+        )
+
+    def to_json(self) -> JSONObject:
+        return {
+            "name": self.name,
+            "type": str(self.type),
+            **compact(collection=self.collection),
+        }
+
+
+@dataclass(frozen=True)
+class Index:
+    """
+    An index of a collection: its ID, its name, its type, the field it is computed
+    from, and for a foreign key, the field in another collection that it refers to.
+    """
+
+    name: str
+    type: IndexType = IndexType.UNKNOWN
+    field: Field | None = None
+    ref: Field | None = None
+    id: str | None = None
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        reader = Reader(data, "index")
+        return cls(
+            name=reader.string("name"),
+            type=reader.enum("type", IndexType, IndexType.UNKNOWN),
+            field=reader.object("field", Field.from_json),
+            ref=reader.object("ref", Field.from_json),
+            id=reader.ulid("id"),
+        )
+
+    def to_json(self) -> JSONObject:
+        return {
+            "name": self.name,
+            "type": str(self.type),
+            **compact(
+                field=self.field.to_json() if self.field else None,
+                ref=self.ref.to_json() if self.ref else None,
+                id=self.id,
+            ),
+        }
+
+
+##########################################################################
+## Collections
+##########################################################################
+
+
+@dataclass(frozen=True)
+class Collection:
+    """
+    The metadata of a collection. A new collection needs only a name, which may
+    contain letters, digits, underscores, and dashes; the replica assigns its ID and
+    version::
+
+        honu.Collection("ducks")
+
+    The name of a collection cannot be changed once it is created.
+    """
+
+    name: str = ""
+    id: str | None = None
+    version: Version | None = None
+    owner: str | None = None
+    group: str | None = None
+    permissions: int = 0
+    acl: tuple[AccessControl, ...] = ()
+    write_regions: tuple[str, ...] = ()
+    publisher: Publisher | None = None
+    schema: SchemaVersion | None = None
+    encryption: Encryption | None = None
+    compression: Compression | None = None
+    flags: int = 0
+    indexes: tuple[Index, ...] = ()
+    created: datetime | None = None
+    modified: datetime | None = None
+
+    def __str__(self) -> str:
+        return self.name or self.id or ""
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        reader = Reader(data, "collection")
+        return cls(
+            name=reader.string("name"),
+            id=reader.ulid("id"),
+            version=reader.object("version", Version.from_json),
+            owner=reader.ulid("owner"),
+            group=reader.ulid("group"),
+            permissions=reader.integer("permissions"),
+            acl=reader.objects("acl", AccessControl.from_json),
+            write_regions=reader.strings("write_regions"),
+            publisher=reader.object("publisher", Publisher.from_json),
+            schema=reader.object("schema", SchemaVersion.from_json),
+            encryption=reader.object("encryption", Encryption.from_json),
+            compression=reader.object("compression", Compression.from_json),
+            flags=reader.integer("flags"),
+            indexes=reader.objects("indexes", Index.from_json),
+            created=reader.time("created"),
+            modified=reader.time("modified"),
+        )
+
+    def to_json(self) -> JSONObject:
+        return compact(
+            id=self.id,
+            name=self.name,
+            version=self.version.to_json() if self.version else None,
+            owner=self.owner,
+            group=self.group,
+            permissions=self.permissions,
+            acl=[acl.to_json() for acl in self.acl],
+            write_regions=list(self.write_regions),
+            publisher=self.publisher.to_json() if self.publisher else None,
+            schema=self.schema.to_json() if self.schema else None,
+            encryption=self.encryption.to_json() if self.encryption else None,
+            compression=self.compression.to_json() if self.compression else None,
+            flags=self.flags,
+            indexes=[index.to_json() for index in self.indexes],
+            created=encode_time(self.created),
+            modified=encode_time(self.modified),
+        )
+
+
+##########################################################################
+## JSON helpers
+##########################################################################
+
+
+class Reader:
+    """
+    Reads the fields of a JSON object, raising InvalidReply, which names the type and
+    the field, if a field has the wrong type. A missing or null field has its zero
+    value unless it is required.
+    """
+
+    def __init__(self, data: Any, name: str) -> None:  # noqa: ANN401 (any JSON value)
+        if not isinstance(data, Mapping):
+            raise invalid(f"{name} must be an object")
+        self.data: Mapping[str, Any] = data
+        self.name = name
+
+    def value(self, key: str, required: bool = False) -> Any:  # noqa: ANN401
+        value = self.data.get(key)
+        if value is None and required:
+            raise self.error(key, "is required")
+        return value
+
+    def error(self, key: str, issue: str) -> InvalidReply:
+        return invalid(f"{self.name}.{key} {issue}")
+
+    def string(self, key: str, required: bool = False) -> str:
+        value = self.value(key, required)
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise self.error(key, "must be a string")
+        return value
+
+    def strings(self, key: str) -> tuple[str, ...]:
+        values = self.array(key)
+        if not all(isinstance(value, str) for value in values):
+            raise self.error(key, "must be a list of strings")
+        return tuple(values)
+
+    def integer(self, key: str) -> int:
+        value = self.value(key)
+        if value is None:
+            return 0
+        # bool is a subclass of int, but true is not a number in JSON.
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise self.error(key, "must be an integer")
+        return value
+
+    def boolean(self, key: str) -> bool:
+        value = self.value(key)
+        if value is None:
+            return False
+        if not isinstance(value, bool):
+            raise self.error(key, "must be a boolean")
+        return value
+
+    def ulid(self, key: str) -> str | None:
+        value = self.string(key)
+        if value in ("", ZERO_ULID):
+            return None
+        if len(value) != ULID_LENGTH:
+            raise self.error(key, "must be a ULID of 26 characters")
+        return value
+
+    def time(self, key: str) -> datetime | None:
+        value = self.string(key)
+        if not value or value.startswith(ZERO_TIME_PREFIX):
+            return None
+        try:
+            # fromisoformat cuts off the digits after microseconds.
+            parsed = datetime.fromisoformat(value)
+        except ValueError as err:
+            raise self.error(key, "must be an RFC 3339 time") from err
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+    def blob(self, key: str) -> bytes:
+        value = self.string(key)
+        try:
+            return base64.b64decode(value, validate=True)
+        except binascii.Error as err:
+            raise self.error(key, "must be base64") from err
+
+    def enum[E: StrEnum](self, key: str, cls: type[E], default: E) -> E:
+        return self.optional_enum(key, cls) or default
+
+    def optional_enum[E: StrEnum](self, key: str, cls: type[E]) -> E | None:
+        value = self.string(key)
+        if not value:
+            return None
+        try:
+            return cls(value.upper())
+        except ValueError as err:
+            raise self.error(key, f"is not a known value: {value!r}") from err
+
+    def object[T](self, key: str, cls: Callable[[Any], T]) -> T | None:
+        value = self.value(key)
+        return None if value is None else cls(value)
+
+    def objects[T](self, key: str, cls: Callable[[Any], T]) -> tuple[T, ...]:
+        return tuple(cls(value) for value in self.array(key))
+
+    def array(self, key: str) -> list[Any]:
+        value = self.value(key)
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise self.error(key, "must be a list")
+        return value
+
+
+def invalid(issue: str) -> InvalidReply:
+    """
+    Returns the InvalidReply error for an issue with the reply.
+    """
+    return InvalidReply(f"{InvalidReply.default_message}: {issue}")
+
+
+def compact(**fields: object) -> JSONObject:
+    """
+    Returns the fields that are set: not None, empty, zero, or false, as Go leaves out
+    its omitempty fields.
+    """
+    return {
+        key: value
+        for key, value in fields.items()
+        if value not in (None, "", 0, False, [], {})
+    }
+
+
+def encode_time(value: datetime | None) -> str | None:
+    """
+    Returns a time in RFC 3339 format, treating a naive datetime as UTC.
+    """
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.isoformat().replace("+00:00", "Z")
+
+
+def encode_blob(value: bytes) -> str:
+    """
+    Returns bytes in base64, as Go encodes a byte slice in JSON.
+    """
+    return base64.b64encode(value).decode("ascii")

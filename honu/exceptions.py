@@ -33,6 +33,7 @@ __all__ = [
     "InvalidCertificate",
     "InvalidDSN",
     "InvalidReply",
+    "InvalidRequest",
     "InvalidTimeout",
     "InvalidTLSMode",
     "MutualTLSCertificate",
@@ -43,6 +44,7 @@ __all__ = [
     "RequestTimeout",
     "ServiceUnavailable",
     "TLSDisabled",
+    "TLSOptionsConflict",
     "UnexpectedContentType",
     "UnknownDriver",
     "VersionMismatch",
@@ -226,6 +228,15 @@ class ClientClosed(HonuError, RuntimeError):
     """
 
     default_message = "the client is closed"
+
+
+class InvalidRequest(HonuError, ValueError):
+    """
+    The client cannot build a request from the arguments, for example an update of a
+    collection that has neither an ID nor a name.
+    """
+
+    default_message = "the request is invalid"
 
 
 class NotReady(HonuError, TimeoutError):
