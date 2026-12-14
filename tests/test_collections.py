@@ -1,0 +1,379 @@
+"""
+Test the collection methods of the blocking and asyncio clients against a mocked
+transport: the requests they send, the replies they decode, and their errors.
+"""
+
+import json
+
+from typing import Any
+from pathlib import Path
+from collections.abc import Callable
+
+import httpx
+import pytest
+
+from mocks import DSN, Replies
+
+from honu.client import Client, AsyncClient
+from honu.metadata import Scalar, Collection
+from honu.exceptions import (
+    APIError,
+    NotFound,
+    InvalidReply,
+    AlreadyExists,
+    InvalidRequest,
+)
+
+COLLECTIONS = Path(__file__).parent / "testdata" / "collections"
+ENDPOINT = "http://localhost:3264"
+DUCKS_ID = "5M22SJZQ5TS0P53BPPCJAJ2ER6"
+
+
+def load(name: str) -> Any:  # noqa: ANN401 (any JSON value)
+    return json.loads((COLLECTIONS / name).read_text())
+
+
+def reply(status: int = 200, name: str | None = "full.json") -> httpx.Response:
+    if name is None:
+        return httpx.Response(status)
+    return httpx.Response(status, json=load(name))
+
+
+def mock_client(handler: Replies) -> Client:
+    return Client(DSN, transport=httpx.MockTransport(handler))
+
+
+def mock_async_client(handler: Replies) -> AsyncClient:
+    return AsyncClient(DSN, transport=httpx.MockTransport(handler))
+
+
+# Each collection method: its name and arguments, the reply it gets, and the method,
+# path (escaped), query, and JSON body of the request it sends.
+OPERATIONS = [
+    pytest.param(
+        "list_collections",
+        (),
+        lambda: reply(name="list.json"),
+        "GET",
+        "/v1/collections",
+        "",
+        None,
+        id="list",
+    ),
+    pytest.param(
+        "create_collection",
+        ("ducks",),
+        lambda: reply(201),
+        "POST",
+        "/v1/collections",
+        "",
+        {"name": "ducks"},
+        id="create-by-name",
+    ),
+    pytest.param(
+        "create_collection",
+        (Collection("ducks", permissions=6, write_regions=("localhost",)),),
+        lambda: reply(201),
+        "POST",
+        "/v1/collections",
+        "",
+        {"name": "ducks", "permissions": 6, "write_regions": ["localhost"]},
+        id="create-with-metadata",
+    ),
+    pytest.param(
+        "retrieve_collection",
+        ("ducks",),
+        reply,
+        "GET",
+        "/v1/collections/ducks",
+        "",
+        None,
+        id="retrieve-by-name",
+    ),
+    pytest.param(
+        "retrieve_collection",
+        (DUCKS_ID,),
+        reply,
+        "GET",
+        f"/v1/collections/{DUCKS_ID}",
+        "",
+        None,
+        id="retrieve-by-id",
+    ),
+    pytest.param(
+        "retrieve_collection",
+        ("café",),
+        reply,
+        "GET",
+        "/v1/collections/caf%C3%A9",
+        "",
+        None,
+        id="retrieve-escaped",
+    ),
+    pytest.param(
+        "update_collection",
+        (Collection("ducks", permissions=6),),
+        reply,
+        "PUT",
+        "/v1/collections/ducks",
+        "",
+        {"name": "ducks", "permissions": 6},
+        id="update-by-name",
+    ),
+    pytest.param(
+        "update_collection",
+        (Collection(id=DUCKS_ID, permissions=4),),
+        reply,
+        "PUT",
+        f"/v1/collections/{DUCKS_ID}",
+        "",
+        {"id": DUCKS_ID, "permissions": 4},
+        id="update-by-id",
+    ),
+    pytest.param(
+        "delete_collection",
+        ("ducks",),
+        lambda: reply(204, None),
+        "DELETE",
+        "/v1/collections/ducks",
+        "operation=drop",
+        None,
+        id="delete",
+    ),
+    pytest.param(
+        "delete_collection",
+        ("café",),
+        lambda: reply(204, None),
+        "DELETE",
+        "/v1/collections/caf%C3%A9",
+        "operation=drop",
+        None,
+        id="delete-escaped",
+    ),
+]
+
+
+def check_request(
+    request: httpx.Request,
+    method: str,
+    path: str,
+    query: str,
+    body: dict[str, Any] | None,
+):
+    assert request.method == method
+    assert request.url.raw_path.decode() == path + (f"?{query}" if query else "")
+    assert request.headers["Accept"] == "application/json"
+    if body is None:
+        assert request.content == b""
+        assert "Content-Type" not in request.headers
+    else:
+        assert request.headers["Content-Type"] == "application/json"
+        assert json.loads(request.content) == body
+
+
+@pytest.mark.parametrize("name,args,factory,method,path,query,body", OPERATIONS)
+def test_requests(
+    name: str,
+    args: tuple[Any, ...],
+    factory: Callable[[], httpx.Response],
+    method: str,
+    path: str,
+    query: str,
+    body: dict[str, Any] | None,
+):
+    handler = Replies([factory()])
+    with mock_client(handler) as client:
+        getattr(client, name)(*args)
+    check_request(handler.requests[0], method, path, query, body)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name,args,factory,method,path,query,body", OPERATIONS)
+async def test_async_requests(
+    name: str,
+    args: tuple[Any, ...],
+    factory: Callable[[], httpx.Response],
+    method: str,
+    path: str,
+    query: str,
+    body: dict[str, Any] | None,
+):
+    handler = Replies([factory()])
+    async with mock_async_client(handler) as client:
+        await getattr(client, name)(*args)
+    check_request(handler.requests[0], method, path, query, body)
+
+
+##########################################################################
+## Replies
+##########################################################################
+
+
+def test_list_collections():
+    with mock_client(Replies([reply(name="list.json")])) as client:
+        collections = client.list_collections()
+    assert [collection.name for collection in collections] == ["ducks", "geese"]
+    assert all(isinstance(collection, Collection) for collection in collections)
+
+
+@pytest.mark.anyio
+async def test_async_list_collections():
+    async with mock_async_client(Replies([reply(name="list.json")])) as client:
+        collections = await client.list_collections()
+    assert [collection.name for collection in collections] == ["ducks", "geese"]
+
+
+def test_list_collections_empty():
+    with mock_client(Replies([httpx.Response(200, json=[])])) as client:
+        assert client.list_collections() == []
+
+
+def test_list_collections_not_a_list():
+    handler = Replies([httpx.Response(200, json={})])
+    with (
+        mock_client(handler) as client,
+        pytest.raises(InvalidReply, match="expected a list"),
+    ):
+        client.list_collections()
+
+
+def test_create_collection():
+    with mock_client(Replies([reply(201, "minimal.json")])) as client:
+        geese = client.create_collection("geese")
+    assert geese.name == "geese"
+    assert geese.id is not None
+    assert geese.version is not None
+    assert geese.version.scalar == Scalar(1, 1)
+
+
+@pytest.mark.anyio
+async def test_async_create_collection():
+    async with mock_async_client(Replies([reply(201, "minimal.json")])) as client:
+        geese = await client.create_collection(Collection("geese"))
+    assert geese.name == "geese"
+
+
+def test_retrieve_and_update_collection():
+    with mock_client(Replies([reply(), reply()])) as client:
+        ducks = client.retrieve_collection("ducks")
+        assert ducks.id == DUCKS_ID
+        assert ducks.permissions == 4
+
+        updated = client.update_collection(ducks)
+    assert updated == ducks
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_and_update_collection():
+    async with mock_async_client(Replies([reply(), reply()])) as client:
+        ducks = await client.retrieve_collection("ducks")
+        assert await client.update_collection(ducks) == ducks
+
+
+def test_delete_collection():
+    with mock_client(Replies([reply(204, None)])) as client:
+        assert client.delete_collection("ducks") is None
+
+
+##########################################################################
+## Errors
+##########################################################################
+
+
+def error(status: int, message: str) -> Callable[[], httpx.Response]:
+    return lambda: httpx.Response(status, json={"success": False, "error": message})
+
+
+NO_COLLECTION = "collection with specified ID or name does not exist"
+
+# A collection method, its arguments, an error reply, and the exception it raises.
+ERRORS = [
+    pytest.param(
+        "create_collection",
+        ("ducks",),
+        error(409, "collection with specified name already exists"),
+        AlreadyExists,
+        id="create-exists",
+    ),
+    pytest.param(
+        "create_collection",
+        ("bad name!",),
+        error(400, "identifier names cannot contain spaces or punctuation"),
+        APIError,
+        id="create-invalid-name",
+    ),
+    pytest.param(
+        "retrieve_collection",
+        ("geese",),
+        error(404, NO_COLLECTION),
+        NotFound,
+        id="retrieve-not-found",
+    ),
+    pytest.param(
+        "update_collection",
+        (Collection("geese"),),
+        error(404, NO_COLLECTION),
+        NotFound,
+        id="update-not-found",
+    ),
+    pytest.param(
+        "delete_collection",
+        ("geese",),
+        error(404, NO_COLLECTION),
+        NotFound,
+        id="delete-not-found",
+    ),
+    pytest.param(
+        "list_collections",
+        (),
+        lambda: httpx.Response(500, text="internal error"),
+        APIError,
+        id="list-server-error",
+    ),
+]
+
+
+@pytest.mark.parametrize("name,args,factory,cls", ERRORS)
+def test_errors(
+    name: str,
+    args: tuple[Any, ...],
+    factory: Callable[[], httpx.Response],
+    cls: type[APIError],
+):
+    with mock_client(Replies([factory()])) as client, pytest.raises(cls) as info:
+        getattr(client, name)(*args)
+    assert type(info.value) is cls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name,args,factory,cls", ERRORS)
+async def test_async_errors(
+    name: str,
+    args: tuple[Any, ...],
+    factory: Callable[[], httpx.Response],
+    cls: type[APIError],
+):
+    async with mock_async_client(Replies([factory()])) as client:
+        with pytest.raises(cls) as info:
+            await getattr(client, name)(*args)
+    assert type(info.value) is cls
+
+
+def test_update_collection_without_identifier():
+    """
+    A collection without an ID or a name cannot be updated, and no request is sent.
+    """
+    handler = Replies([])
+    with (
+        mock_client(handler) as client,
+        pytest.raises(InvalidRequest, match="needs an ID or a name"),
+    ):
+        client.update_collection(Collection(permissions=6))
+    assert handler.requests == []
+
+
+@pytest.mark.anyio
+async def test_async_update_collection_without_identifier():
+    async with mock_async_client(Replies([])) as client:
+        with pytest.raises(InvalidRequest):
+            await client.update_collection(Collection())

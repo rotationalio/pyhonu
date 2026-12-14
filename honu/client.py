@@ -14,6 +14,7 @@ import logging
 
 from types import TracebackType
 from typing import Self
+from urllib.parse import quote
 from collections.abc import Iterator
 
 import httpx
@@ -26,23 +27,29 @@ from .request import (
     STATUS_PATH,
     WAIT_FOR_READY_TIMEOUT,
     backoff,
+    read_list,
+    read_reply,
     check_reply,
     build_request,
     decode_status,
     request_timeout,
 )
+from .metadata import Collection
 from .transport import PreferTransport, AsyncPreferTransport
 from .exceptions import (
     APIError,
     NotReady,
     ClientClosed,
     RequestFailed,
+    InvalidRequest,
     TLSOptionsConflict,
 )
 
 __all__ = ["AsyncClient", "Client"]
 
 logger = logging.getLogger("honu")
+
+COLLECTIONS_PATH = "/v1/collections"
 
 TRANSPORT_CONFLICT = (
     "transport cannot be combined with ssl_context, the tls_chain, tls_cert, tls_key, "
@@ -133,6 +140,63 @@ class BaseClient:
         request = build_request(self.endpoint, "GET", STATUS_PATH)
         request.extensions["timeout"] = httpx.Timeout(timeout).as_dict()
         return request
+
+    def _list_collections_request(self) -> httpx.Request:
+        """
+        Returns a request for the metadata of every collection.
+        """
+        return build_request(self.endpoint, "GET", COLLECTIONS_PATH, reply=Collection)
+
+    def _create_collection_request(self, collection: Collection | str) -> httpx.Request:
+        """
+        Returns a request that creates a collection, given as its metadata or name.
+        """
+        if isinstance(collection, str):
+            collection = Collection(name=collection)
+        return build_request(
+            self.endpoint,
+            "POST",
+            COLLECTIONS_PATH,
+            data=collection.to_json(),
+            reply=Collection,
+        )
+
+    def _retrieve_collection_request(self, collection_id: str) -> httpx.Request:
+        """
+        Returns a request for the metadata of the collection with the ID or name.
+        """
+        path = collection_path(collection_id)
+        return build_request(self.endpoint, "GET", path, reply=Collection)
+
+    def _update_collection_request(self, collection: Collection) -> httpx.Request:
+        """
+        Returns a request that updates a collection, identified by its ID if it is set
+        and by its name otherwise. Raises InvalidRequest if it has neither.
+        """
+        identifier = collection.id or collection.name
+        if not identifier:
+            raise InvalidRequest(
+                f"{InvalidRequest.default_message}: "
+                "the collection to update needs an ID or a name"
+            )
+        return build_request(
+            self.endpoint,
+            "PUT",
+            collection_path(identifier),
+            data=collection.to_json(),
+            reply=Collection,
+        )
+
+    def _delete_collection_request(self, collection_id: str) -> httpx.Request:
+        """
+        Returns a request that drops the collection with the ID or name.
+        """
+        return build_request(
+            self.endpoint,
+            "DELETE",
+            collection_path(collection_id),
+            params={"operation": "drop"},
+        )
 
     def _retry_delay(
         self, error: Exception, delays: Iterator[float], deadline: float
@@ -255,6 +319,55 @@ class Client(BaseClient):
             except (RequestFailed, APIError) as err:
                 sleep(self._retry_delay(err, delays, deadline))
 
+    def list_collections(self) -> list[Collection]:
+        """
+        Returns the metadata of every collection on the replica.
+        """
+        return read_list(self._send(self._list_collections_request()), Collection)
+
+    def create_collection(self, collection: Collection | str) -> Collection:
+        """
+        Creates a collection, given as its metadata or just its name, and returns its
+        metadata as the replica stored it, with its ID and first version::
+
+            ducks = client.create_collection("ducks")
+
+        Raises AlreadyExists if a collection with the name exists.
+        """
+        request = self._create_collection_request(collection)
+        return read_reply(self._send(request), Collection)
+
+    def retrieve_collection(self, collection_id: str) -> Collection:
+        """
+        Returns the metadata of the collection with the ID or name. Raises NotFound if
+        there is no such collection.
+        """
+        request = self._retrieve_collection_request(collection_id)
+        return read_reply(self._send(request), Collection)
+
+    def update_collection(self, collection: Collection) -> Collection:
+        """
+        Updates the metadata of a collection, identified by its ID if it is set and by
+        its name otherwise, and returns its new version. The replica replaces every
+        field (except the indexes), so change a retrieved collection rather than
+        sending a new one::
+
+            ducks = client.retrieve_collection("ducks")
+            client.update_collection(dataclasses.replace(ducks, permissions=6))
+
+        The name of a collection cannot be changed. Raises NotFound if there is no
+        such collection, and InvalidRequest if the collection has no ID or name.
+        """
+        request = self._update_collection_request(collection)
+        return read_reply(self._send(request), Collection)
+
+    def delete_collection(self, collection_id: str) -> None:
+        """
+        Drops the collection with the ID or name, deleting its objects and indexes.
+        Raises NotFound if there is no such collection.
+        """
+        check_reply(self._send(self._delete_collection_request(collection_id)))
+
     def _send(self, request: httpx.Request) -> httpx.Response:
         """
         Sends a request and reads its reply, raising RequestFailed (or RequestTimeout)
@@ -360,6 +473,41 @@ class AsyncClient(BaseClient):
             except (RequestFailed, APIError) as err:
                 await async_sleep(self._retry_delay(err, delays, deadline))
 
+    async def list_collections(self) -> list[Collection]:
+        """
+        Returns the metadata of every collection (see Client.list_collections).
+        """
+        request = self._list_collections_request()
+        return read_list(await self._send(request), Collection)
+
+    async def create_collection(self, collection: Collection | str) -> Collection:
+        """
+        Creates a collection (see Client.create_collection).
+        """
+        request = self._create_collection_request(collection)
+        return read_reply(await self._send(request), Collection)
+
+    async def retrieve_collection(self, collection_id: str) -> Collection:
+        """
+        Returns the metadata of a collection (see Client.retrieve_collection).
+        """
+        request = self._retrieve_collection_request(collection_id)
+        return read_reply(await self._send(request), Collection)
+
+    async def update_collection(self, collection: Collection) -> Collection:
+        """
+        Updates the metadata of a collection (see Client.update_collection).
+        """
+        request = self._update_collection_request(collection)
+        return read_reply(await self._send(request), Collection)
+
+    async def delete_collection(self, collection_id: str) -> None:
+        """
+        Drops a collection (see Client.delete_collection).
+        """
+        request = self._delete_collection_request(collection_id)
+        check_reply(await self._send(request))
+
     async def _send(self, request: httpx.Request) -> httpx.Response:
         """
         Sends a request and reads its reply (see Client._send).
@@ -402,3 +550,11 @@ class AsyncClient(BaseClient):
         traceback: TracebackType | None,
     ) -> None:
         await self.close()
+
+
+def collection_path(collection_id: str) -> str:
+    """
+    Returns the path of the collection with the ID or name, escaped, since a name may
+    have characters such as é that must be escaped in a path.
+    """
+    return f"{COLLECTIONS_PATH}/{quote(collection_id, safe='')}"

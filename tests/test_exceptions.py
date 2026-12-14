@@ -26,6 +26,7 @@ from honu.exceptions import (
     AlreadyExists,
     RequestFailed,
     UnknownDriver,
+    InvalidRequest,
     InvalidTimeout,
     InvalidTLSMode,
     RequestTimeout,
@@ -217,6 +218,13 @@ def test_client_closed():
     assert isinstance(err, HonuError)
     assert isinstance(err, RuntimeError)
     assert str(err) == "the client is closed"
+
+
+def test_invalid_request():
+    err = InvalidRequest()
+    assert isinstance(err, HonuError)
+    assert isinstance(err, ValueError)
+    assert str(err) == "the request is invalid"
 
 
 def test_not_ready():

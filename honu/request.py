@@ -13,7 +13,8 @@ hook that lets lani be switched on for each type later.
 import json
 import random
 
-from typing import Any
+from typing import Any, Self
+from dataclasses import dataclass
 from collections.abc import Mapping, Callable, Iterator
 
 import httpx
@@ -37,6 +38,8 @@ __all__ = [
     "decode_reply",
     "decode_status",
     "encode_format",
+    "read_list",
+    "read_reply",
     "request_timeout",
     "user_agent",
 ]
@@ -176,6 +179,43 @@ def decode_reply[D: Decodable](response: httpx.Response, reply: type[D]) -> D:
         # Malformed JSON and text that is not UTF-8 both raise ValueError.
         raise InvalidReply(f"{InvalidReply.default_message}: {err}") from err
     return reply.from_json(data)
+
+
+def read_reply[D: Decodable](response: httpx.Response, reply: type[D]) -> D:
+    """
+    Returns the reply decoded into the reply type, after raising the APIError of a
+    reply whose status code is not 2xx (see check_reply and decode_reply).
+    """
+    check_reply(response)
+    return decode_reply(response, reply)
+
+
+def read_list[D: Decodable](response: httpx.Response, item: type[D]) -> list[D]:
+    """
+    Returns a list reply, such as the list of collections, decoded into a list of the
+    item type, after raising the APIError of a reply whose status code is not 2xx. As
+    in the Go client, a list is a JSON array. Raises InvalidReply if it is not.
+    """
+    check_reply(response)
+    return decode_reply(response, ListReply).decode(item)
+
+
+@dataclass(frozen=True)
+class ListReply:
+    """
+    The JSON array of a list reply, before its items are decoded.
+    """
+
+    items: list[Any]
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        if not isinstance(data, list):
+            raise InvalidReply(f"{InvalidReply.default_message}: expected a list")
+        return cls(items=data)
+
+    def decode[D: Decodable](self, item: type[D]) -> list[D]:
+        return [item.from_json(value) for value in self.items]
 
 
 def decode_status(response: httpx.Response) -> StatusReply:
