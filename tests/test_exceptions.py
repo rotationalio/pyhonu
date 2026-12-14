@@ -30,8 +30,12 @@ from honu.exceptions import (
     InvalidTLSMode,
     RequestTimeout,
     VersionMismatch,
+    NoCACertificates,
+    CertificateKeyPair,
     ConfigurationError,
+    InvalidCertificate,
     ServiceUnavailable,
+    CertificateConflict,
     MutualTLSCertificate,
     UnexpectedContentType,
     status_text,
@@ -70,6 +74,26 @@ CONFIGURATION_ERRORS = [
         MutualTLSCertificate,
         "tlsmode=mutual requires a client certificate",
         id="mutual-tls-certificate",
+    ),
+    pytest.param(
+        CertificateKeyPair,
+        "tlscert and tlskey must be set together",
+        id="certificate-key-pair",
+    ),
+    pytest.param(
+        CertificateConflict,
+        "tlschain cannot be combined with tlscert and tlskey",
+        id="certificate-conflict",
+    ),
+    pytest.param(
+        NoCACertificates,
+        "the CA bundle has no PEM certificates",
+        id="no-ca-certificates",
+    ),
+    pytest.param(
+        InvalidCertificate,
+        "could not load the certificate files",
+        id="invalid-certificate",
     ),
 ]
 

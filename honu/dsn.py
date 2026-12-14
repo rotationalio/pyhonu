@@ -13,7 +13,8 @@ authenticates with the database.
 
 The tlsmode option configures TLS (see TLSMode) and defaults to prefer. The timeout
 option, a duration such as 30s, limits the time of each request; by default there is
-no timeout. Option names are case-insensitive.
+no timeout. The tlschain, tlscert, tlskey, and tlscacert options locate the
+certificates of the client (see honu.certs). Option names are case-insensitive.
 """
 
 import re
@@ -27,7 +28,14 @@ from dataclasses import field, dataclass
 from urllib.parse import quote, unquote, urlsplit, parse_qsl, urlencode
 from collections.abc import Mapping
 
-from .exceptions import InvalidDSN, UnknownDriver, InvalidTimeout, InvalidTLSMode
+from .certs import CertFiles
+from .exceptions import (
+    InvalidDSN,
+    TLSDisabled,
+    UnknownDriver,
+    InvalidTimeout,
+    InvalidTLSMode,
+)
 
 __all__ = ["DEFAULT_PORT", "DSN", "TLSMode", "parse_dsn"]
 
@@ -179,7 +187,9 @@ def parse_dsn(dsn: str) -> DSN:
 
     Raises InvalidDSN if the DSN cannot be parsed or is not for a Honu replica,
     UnknownDriver if it names a driver, InvalidTLSMode if its tlsmode is not one of
-    the TLS modes, and InvalidTimeout if its timeout is not a duration that is not
+    the TLS modes, CertificateKeyPair or CertificateConflict if its certificate
+    options break the rules in honu.certs, TLSDisabled if it has certificate options
+    and tlsmode=disable, and InvalidTimeout if its timeout is not a duration that is not
     negative. The messages never include the password of the DSN.
     """
     # urlsplit strips surrounding spaces and removes tabs and newlines, which Go's
@@ -207,6 +217,13 @@ def parse_dsn(dsn: str) -> DSN:
     tls_mode = DEFAULT_TLS_MODE
     if (value := find_option(options, OPTION_TLS_MODE)) is not None:
         tls_mode = TLSMode.parse(value)
+
+    # The certificate options follow the rules of the Go client (see honu.certs), and
+    # cannot be used without TLS.
+    files = CertFiles.from_options(options)
+    files.check()
+    if tls_mode is TLSMode.DISABLE and not files.empty():
+        raise TLSDisabled()
 
     timeout = None
     if (value := find_option(options, OPTION_TIMEOUT)) is not None:
