@@ -103,6 +103,17 @@ def certificates() -> None:
         )
 
 
+@pytest.fixture(scope="session")
+def replicas_ready() -> None:
+    """
+    Waits until every test replica is ready, once per test session, for tests that
+    connect to the replicas in other ways than their own client.
+    """
+    for replica in REPLICAS:
+        with replica.client() as client:
+            client.wait_for_ready(READY_TIMEOUT)
+
+
 @pytest.fixture(params=REPLICAS, ids=[replica.name for replica in REPLICAS])
 def replica(request: pytest.FixtureRequest) -> Replica:
     """
