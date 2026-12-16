@@ -1,0 +1,46 @@
+[
+  {
+    "id": "5FJZAP7ZR45VWHW37SFJ7R8Z8G",
+    "name": "reef",
+    "version": {
+      "scalar": "1.1",
+      "region": "localhost",
+      "created": "2026-12-16T23:49:46.797872167Z"
+    },
+    "owner": "00000000000000000000000000",
+    "group": "00000000000000000000000000",
+    "created": "2026-12-16T23:49:46.797872167Z",
+    "modified": "2026-12-16T23:49:46.797872167Z"
+  },
+  {
+    "id": "7AR7SBKB5K3R9GGY3QSA4PE6TX",
+    "name": "lagoon",
+    "version": {
+      "scalar": "1.1",
+      "region": "localhost",
+      "created": "2026-12-16T23:49:46.812693667Z"
+    },
+    "owner": "01KCDH9B8XQ0A1N7V5JZQ2R3S4",
+    "group": "01KCDH9B8XQ0A1N7V5JZQ2R3S5",
+    "permissions": 4,
+    "acl": [
+      {
+        "client_id": "01KCDH9B8XQ0A1N7V5JZQ2R3S6",
+        "permissions": 7
+      }
+    ],
+    "write_regions": [
+      "localhost"
+    ],
+    "encryption": {
+      "encryption_algorithm": "PLAINTEXT"
+    },
+    "compression": {
+      "algorithm": "GZIP",
+      "level": 5
+    },
+    "flags": 1,
+    "created": "2026-12-16T23:49:46.812693667Z",
+    "modified": "2026-12-16T23:49:46.812693667Z"
+  }
+]

@@ -1,7 +1,8 @@
 """
 Test the metadata types: decoding the JSON that a replica sends (tests/testdata/
-collections holds replies of a v0.7.0 replica), encoding them for requests, and
-rejecting replies that are not valid.
+collections holds replies of a v0.7.0 replica, and tests/testdata/databases holds
+replies of a v0.8.0 replica and the database fixture of the Go tests), encoding them
+for requests, and rejecting replies that are not valid.
 """
 
 import json
@@ -17,6 +18,7 @@ from honu.metadata import (
     Index,
     Scalar,
     Version,
+    Database,
     FieldType,
     IndexType,
     Publisher,
@@ -30,11 +32,13 @@ from honu.metadata import (
 )
 from honu.exceptions import InvalidReply
 
-COLLECTIONS = Path(__file__).parent / "testdata" / "collections"
+TESTDATA = Path(__file__).parent / "testdata"
+COLLECTIONS = TESTDATA / "collections"
+DATABASES = TESTDATA / "databases"
 
 
-def load(name: str) -> Any:  # noqa: ANN401 (any JSON value)
-    return json.loads((COLLECTIONS / name).read_text())
+def load(name: str, folder: Path = COLLECTIONS) -> Any:  # noqa: ANN401 (any JSON)
+    return json.loads((folder / name).read_text())
 
 
 ##########################################################################
@@ -199,6 +203,68 @@ def test_collection_str_without_name():
     )
 
 
+def test_database_full():
+    """
+    The database fixture of the Go tests (pkg/metadata/testdata/database.json).
+    """
+    database = Database.from_json(load("full.json", DATABASES))
+    assert database == Database(
+        name="reef",
+        id="5FJZAP7ZR45VWHW37SFJ7R8Z8G",
+        version=Version(
+            scalar=Scalar(9, 3),
+            region="gcp-us-west-1a",
+            parent=Scalar(9, 2),
+            created=datetime(2024, 11, 28, 21, 3, 51, tzinfo=UTC),
+        ),
+        owner="01JDYY8VJHHXJKVD5RF5W7MQ15",
+        group="01JDYY94S6D3W15CYXQTSRPRNB",
+        permissions=155,
+        acl=(
+            AccessControl(client_id="01JDZ1C8PFCTTFH0NYYQPRJYZ3", permissions=84),
+            AccessControl(client_id="01JDYY8VJHHXJKVD5RF5W7MQ15", permissions=76),
+        ),
+        write_regions=("gcp-us-west-1a", "gcp-us-east-1b"),
+        encryption=Encryption(
+            encryption_algorithm=EncryptionAlgorithm.PLAINTEXT,
+            sealing_algorithm=EncryptionAlgorithm.PLAINTEXT,
+            signature_algorithm=EncryptionAlgorithm.PLAINTEXT,
+        ),
+        compression=Compression(algorithm=CompressionAlgorithm.NONE, level=1),
+        flags=12,
+        created=datetime(2024, 11, 28, 21, 3, 51, tzinfo=UTC),
+        modified=datetime(2024, 11, 28, 21, 3, 51, tzinfo=UTC),
+    )
+
+
+def test_database_minimal():
+    """
+    A new database, as a v0.8.0 replica creates it, has the zero ULID as its owner
+    and group, which are None.
+    """
+    database = Database.from_json(load("minimal.json", DATABASES))
+    assert database.name == "reef"
+    assert database.id == "5FJZAP7ZR45VWHW37SFJ7R8Z8G"
+    assert database.version is not None
+    assert database.version.scalar == Scalar(1, 1)
+    assert database.version.parent is None
+    assert database.owner is None
+    assert database.group is None
+    assert database.permissions == 0
+    assert database.acl == ()
+    assert database.encryption is None
+    assert database.compression is None
+    assert database.created is not None
+    assert str(database) == "reef"
+
+
+def test_database_str_without_name():
+    assert str(Database(id="5FJZAP7ZR45VWHW37SFJ7R8Z8G")) == (
+        "5FJZAP7ZR45VWHW37SFJ7R8Z8G"
+    )
+    assert str(Database()) == ""
+
+
 ##########################################################################
 ## Invalid replies
 ##########################################################################
@@ -267,9 +333,55 @@ def test_collection_invalid(data: Any, message: str):  # noqa: ANN401 (any JSON 
     assert message in str(info.value)
 
 
+@pytest.mark.parametrize(
+    "data,message",
+    [
+        pytest.param([], "database must be an object", id="not-an-object"),
+        pytest.param({"name": 1}, "database.name must be a string", id="name"),
+        pytest.param({"owner": "abc"}, "database.owner must be a ULID", id="ulid"),
+        pytest.param({"flags": "1"}, "database.flags must be an integer", id="int"),
+        pytest.param(
+            {"modified": "yesterday"},
+            "database.modified must be an RFC 3339 time",
+            id="time",
+        ),
+        pytest.param(
+            {"compression": {"algorithm": "ZIP"}},
+            "compression.algorithm is not a known value: 'ZIP'",
+            id="nested",
+        ),
+    ],
+)
+def test_database_invalid(data: Any, message: str):  # noqa: ANN401 (any JSON value)
+    with pytest.raises(InvalidReply, match="could not decode the reply") as info:
+        Database.from_json(data)
+    assert message in str(info.value)
+
+
 ##########################################################################
 ## Encoding requests
 ##########################################################################
+
+
+def test_new_database_to_json():
+    """
+    A new database sends only the fields that are set.
+    """
+    assert Database("reef").to_json() == {"name": "reef"}
+    assert Database("reef", flags=1, permissions=6).to_json() == {
+        "name": "reef",
+        "permissions": 6,
+        "flags": 1,
+    }
+
+
+def test_database_round_trip():
+    """
+    The Go fixture encodes back to the same JSON, since it has no nanoseconds or
+    unset fields.
+    """
+    data = load("full.json", DATABASES)
+    assert Database.from_json(data).to_json() == data
 
 
 def test_new_collection_to_json():
