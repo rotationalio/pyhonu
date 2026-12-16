@@ -7,9 +7,12 @@ The client accepts the same DSNs as the Go client in rotationalio/honu (pkg/clie
 
 The provider is case-insensitive, and honudb is an alias of honu. A DSN with a driver
 is rejected, so that drivers can be added later without changing what an existing DSN
-means. The port defaults to 3264, the default port of the Honu server. The username,
-password, and database are parsed and kept, but are not used until the client
-authenticates with the database.
+means. The port defaults to 3264, the default port of the Honu server.
+
+The path names the database, which must be a valid name (see honu.names), as in
+honu://localhost/reef. The DSN keeps the database as it is written; names are
+case-insensitive. The username and password are parsed and kept, but are not used
+until the client authenticates with the database.
 
 The tlsmode option configures TLS (see TLSMode) and defaults to prefer. The timeout
 option, a duration such as 30s, limits the time of each request; by default there is
@@ -29,8 +32,10 @@ from urllib.parse import quote, unquote, urlsplit, parse_qsl, urlencode
 from collections.abc import Mapping
 
 from .certs import CertFiles
+from .names import validate_name
 from .exceptions import (
     InvalidDSN,
+    InvalidName,
     TLSDisabled,
     UnknownDriver,
     InvalidTimeout,
@@ -185,12 +190,13 @@ def parse_dsn(dsn: str) -> DSN:
     """
     Parses a DSN for a Honu replica.
 
-    Raises InvalidDSN if the DSN cannot be parsed or is not for a Honu replica,
-    UnknownDriver if it names a driver, InvalidTLSMode if its tlsmode is not one of
-    the TLS modes, CertificateKeyPair or CertificateConflict if its certificate
-    options break the rules in honu.certs, TLSDisabled if it has certificate options
-    and tlsmode=disable, and InvalidTimeout if its timeout is not a duration that is not
-    negative. The messages never include the password of the DSN.
+    Raises InvalidDSN if the DSN cannot be parsed, is not for a Honu replica, or its
+    path is not a valid database name, UnknownDriver if it names a driver,
+    InvalidTLSMode if its tlsmode is not one of the TLS modes, CertificateKeyPair or
+    CertificateConflict if its certificate options break the rules in honu.certs,
+    TLSDisabled if it has certificate options and tlsmode=disable, and InvalidTimeout
+    if its timeout is not a duration that is not negative. The messages never include
+    the password of the DSN.
     """
     # urlsplit strips surrounding spaces and removes tabs and newlines, which Go's
     # url.Parse rejects, so reject them before splitting.
@@ -213,6 +219,8 @@ def parse_dsn(dsn: str) -> DSN:
     if driver is not None:
         raise UnknownDriver(f"{UnknownDriver.default_message}: {quoted(driver)}")
 
+    database = parse_database(parts.path)
+
     options = parse_options(parts.query)
     tls_mode = DEFAULT_TLS_MODE
     if (value := find_option(options, OPTION_TLS_MODE)) is not None:
@@ -234,7 +242,7 @@ def parse_dsn(dsn: str) -> DSN:
         port=port or DEFAULT_PORT,
         username=username,
         password=password,
-        database=unquote(parts.path.removeprefix("/")),
+        database=database,
         tls_mode=tls_mode,
         timeout=timeout,
         options=MappingProxyType(options),
@@ -288,6 +296,23 @@ def parse_netloc(netloc: str) -> tuple[str | None, str | None, str, int]:
             raise InvalidDSN()
 
     return username, password, unquote(host), parse_port(port)
+
+
+def parse_database(path: str) -> str:
+    """
+    Returns the database named by the path of a DSN, or an empty string if the path is
+    empty or just a slash. Raises InvalidDSN if it is not a valid database name, such
+    as a name with a space or a path with more than one part.
+    """
+    database = unquote(path.removeprefix("/"))
+    if database:
+        try:
+            validate_name(database)
+        except InvalidName as err:
+            raise InvalidDSN(
+                f"{InvalidDSN.default_message}: database {quoted(database)}: {err}"
+            ) from err
+    return database
 
 
 def parse_port(port: str) -> int:
