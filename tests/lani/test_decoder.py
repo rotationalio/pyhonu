@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from honu.lani import Decoder, Encoder
+from honu.lani import Decoder, Encoder, Timestamp
 from honu.metadata import Scalar
 from honu.lani.exceptions import (
     LaniError,
@@ -260,7 +260,7 @@ def test_decode_bytes_like(data: bytes | bytearray | memoryview):
         pytest.param("string_slice", ("a", "", "🐢"), id="string-slice"),
         pytest.param("ulid", "01JZ8V4X3B5N8R9T2K7M6P4Q1S", id="ulid"),
         pytest.param("uuid", UUID("f47ac10b-58cc-4372-a567-0e02b2c3d479"), id="uuid"),
-        pytest.param("time", 1758024000_123456789, id="time"),
+        pytest.param("time", Timestamp(1758024000_123456789), id="time"),
         pytest.param("time", None, id="zero-time"),
     ],
 )
@@ -308,15 +308,21 @@ def test_decode_uuid(data: str, expected: UUID):
     "data,expected",
     [
         pytest.param("00", None, id="zero-time"),
-        pytest.param("02", 1, id="after-epoch"),
-        pytest.param("ffdf90c9e1d3b132", -14182940_000000000, id="before-epoch"),
-        pytest.param("8080e4a9efe0e0e530", 1758024000_000000000, id="seconds"),
-        pytest.param("aab4c29ff0e0e0e530", 1758024000_123456789, id="nanoseconds"),
-        pytest.param("ffffffffffffffffff01", MIN_INT64, id="min"),
-        pytest.param("feffffffffffffffff01", MAX_INT64, id="max"),
+        pytest.param("02", Timestamp(1), id="after-epoch"),
+        pytest.param(
+            "ffdf90c9e1d3b132", Timestamp(-14182940_000000000), id="before-epoch"
+        ),
+        pytest.param(
+            "8080e4a9efe0e0e530", Timestamp(1758024000_000000000), id="seconds"
+        ),
+        pytest.param(
+            "aab4c29ff0e0e0e530", Timestamp(1758024000_123456789), id="nanoseconds"
+        ),
+        pytest.param("ffffffffffffffffff01", Timestamp.min, id="min"),
+        pytest.param("feffffffffffffffff01", Timestamp.max, id="max"),
     ],
 )
-def test_decode_time(data: str, expected: int | None):
+def test_decode_time(data: str, expected: Timestamp | None):
     assert decode("decode_time", data) == expected
 
 

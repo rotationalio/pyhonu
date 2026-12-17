@@ -38,6 +38,7 @@
     "OAEP",
     "pycodestyle",
     "pyflakes",
+    "pytestconfig",
     "pyupgrade",
     "résumé",
     "rotationalio",

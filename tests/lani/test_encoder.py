@@ -4,11 +4,12 @@ Test the lani encoder with the examples of the specification
 """
 
 from uuid import UUID
+from datetime import UTC, datetime, timezone, timedelta
 from collections.abc import Callable
 
 import pytest
 
-from honu.lani import Encoder
+from honu.lani import Encoder, Timestamp
 from honu.metadata import Scalar
 from honu.lani.exceptions import (
     LaniError,
@@ -273,27 +274,71 @@ def test_encode_uuid(value: UUID, expected: str):
     "value,expected",
     [
         pytest.param(None, "00", id="zero-time"),
-        pytest.param(1, "02", id="after-epoch"),
-        pytest.param(-1, "01", id="before-epoch"),
-        pytest.param(1758024000_000000000, "8080e4a9efe0e0e530", id="seconds"),
-        pytest.param(1758024000_123456789, "aab4c29ff0e0e0e530", id="nanoseconds"),
-        pytest.param(MIN_INT64, "ffffffffffffffffff01", id="min"),
-        pytest.param(MAX_INT64, "feffffffffffffffff01", id="max"),
+        pytest.param(Timestamp(1), "02", id="after-epoch"),
+        pytest.param(Timestamp(-1), "01", id="before-epoch"),
+        pytest.param(
+            Timestamp(1758024000_000000000), "8080e4a9efe0e0e530", id="seconds"
+        ),
+        pytest.param(
+            Timestamp(1758024000_123456789), "aab4c29ff0e0e0e530", id="nanoseconds"
+        ),
+        pytest.param(Timestamp.min, "ffffffffffffffffff01", id="min"),
+        pytest.param(Timestamp.max, "feffffffffffffffff01", id="max"),
     ],
 )
-def test_encode_time(value: int | None, expected: str):
+def test_encode_time(value: Timestamp | None, expected: str):
+    assert encode(lambda e: e.encode_time(value)) == expected
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        pytest.param(1758024000_123456789, "aab4c29ff0e0e0e530", id="int"),
+        pytest.param(-1, "01", id="int-before-epoch"),
+        pytest.param(MIN_INT64, "ffffffffffffffffff01", id="int-min"),
+        pytest.param(
+            datetime(2025, 9, 16, 12, tzinfo=UTC), "8080e4a9efe0e0e530", id="datetime"
+        ),
+        pytest.param(
+            datetime(2025, 9, 16, 8, tzinfo=timezone(timedelta(hours=-4))),
+            "8080e4a9efe0e0e530",
+            id="datetime-offset",
+        ),
+    ],
+)
+def test_encode_time_int_or_datetime(value: int | datetime, expected: str):
+    """
+    A time can also be an int of nanoseconds since the epoch or a datetime with a
+    time zone, which encode as their Timestamp does.
+    """
     assert encode(lambda e: e.encode_time(value)) == expected
 
 
 @pytest.mark.parametrize(
     "value,message",
     [
-        pytest.param(0, "cannot encode the Unix epoch", id="epoch"),
-        pytest.param(MIN_INT64 - 1, "out of the range", id="before-min"),
-        pytest.param(MAX_INT64 + 1, "out of the range", id="after-max"),
+        pytest.param(Timestamp(0), "cannot encode the Unix epoch", id="epoch"),
+        pytest.param(0, "cannot encode the Unix epoch", id="int-epoch"),
+        pytest.param(
+            datetime(1970, 1, 1, tzinfo=UTC),
+            "cannot encode the Unix epoch",
+            id="datetime-epoch",
+        ),
+        pytest.param(MIN_INT64 - 1, "out of the range", id="int-before-min"),
+        pytest.param(MAX_INT64 + 1, "out of the range", id="int-after-max"),
+        pytest.param(
+            datetime(2262, 4, 12, tzinfo=UTC),
+            "out of the range",
+            id="datetime-after-max",
+        ),
+        pytest.param(datetime(2025, 9, 16, 12), "has no time zone", id="naive"),
     ],
 )
-def test_encode_time_unrepresentable(value: int, message: str):
+def test_encode_time_unrepresentable(value: Timestamp | datetime | int, message: str):
+    """
+    The epoch itself cannot be encoded, since 0 is the zero time, nor can a time
+    outside the range of an int64 or a datetime without a time zone.
+    """
     encoder = Encoder()
     with pytest.raises(LaniUnrepresentableTime, match=message):
         encoder.encode_time(value)

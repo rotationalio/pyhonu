@@ -7,7 +7,13 @@ from uuid import UUID
 from typing import Self, Protocol
 
 from ..ulid import ulid_from_bytes
-from .encoder import MAX_UINT32, VARINT_BITS, VARINT_MASK, VARINT_MORE
+from .constants import (
+    MAX_UINT32,
+    VARINT_BITS,
+    VARINT_MASK,
+    VARINT_MORE,
+    MAX_VARINT_LENGTH,
+)
 from .exceptions import (
     LaniTruncated,
     LaniTrailingData,
@@ -15,11 +21,9 @@ from .exceptions import (
     LaniInvalidVarint,
     LaniInvalidBoolean,
 )
+from .timestamps import Timestamp
 
 __all__ = ["Decodable", "Decoder"]
-
-# The longest uvarint of a 64-bit number is ten bytes; the tenth holds only 1 bit.
-MAX_VARINT_LENGTH = 10
 
 
 class Decoder:
@@ -177,12 +181,13 @@ class Decoder:
         """
         return UUID(bytes=self._read(16))
 
-    def decode_time(self) -> int | None:
+    def decode_time(self) -> Timestamp | None:
         """
-        Decodes a time from an int64 as nanoseconds since the Unix epoch, or None for
-        0, which is Go's zero time. Use ns_to_datetime to convert it to a datetime.
+        Decodes a time from an int64 of nanoseconds since the Unix epoch, or None for
+        0, which is Go's zero time.
         """
-        return self.decode_int64() or None
+        nanoseconds = self.decode_int64()
+        return Timestamp(nanoseconds) if nanoseconds else None
 
     def decode_struct[T: Decodable](self, kind: type[T]) -> T | None:
         """

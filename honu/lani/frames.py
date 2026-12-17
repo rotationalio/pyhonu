@@ -14,8 +14,9 @@ can split a stream into frames as its chunks arrive.
 
 from collections.abc import Iterator
 
-from .decoder import MAX_VARINT_LENGTH, Decoder, Decodable
-from .encoder import VARINT_MORE, Encoder, Encodable
+from .decoder import Decoder, Decodable
+from .encoder import Encoder, Encodable
+from .constants import VARINT_MORE, MAX_VARINT_LENGTH
 from .exceptions import LaniTruncated, LaniTrailingData, LaniInvalidVarint
 
 __all__ = ["FrameReader", "decode", "marshal", "unmarshal"]

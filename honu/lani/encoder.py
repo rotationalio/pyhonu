@@ -5,29 +5,29 @@ pkg/lani/encode.go in rotationalio/honu).
 
 from uuid import UUID
 from typing import Protocol
+from datetime import datetime
 from collections.abc import Iterable
 
 from ..ulid import is_ulid, ulid_to_bytes
+from .constants import (
+    MAX_INT64,
+    MAX_UINT8,
+    MIN_INT64,
+    MAX_UINT32,
+    MAX_UINT64,
+    VARINT_BITS,
+    VARINT_MASK,
+    VARINT_MORE,
+)
 from .exceptions import (
     LaniOutOfRange,
     LaniInvalidULID,
     LaniInvalidString,
     LaniUnrepresentableTime,
 )
+from .timestamps import Timestamp
 
 __all__ = ["Encodable", "Encoder"]
-
-MAX_UINT8 = (1 << 8) - 1
-MAX_UINT32 = (1 << 32) - 1
-MAX_UINT64 = (1 << 64) - 1
-MIN_INT64 = -(1 << 63)
-MAX_INT64 = (1 << 63) - 1
-
-# The bytes of a uvarint hold 7 bits each, and every byte but the last has its high
-# bit set.
-VARINT_BITS = 7
-VARINT_MASK = 0x7F
-VARINT_MORE = 0x80
 
 
 class Encoder:
@@ -159,28 +159,30 @@ class Encoder:
         """
         self._buffer += value.bytes
 
-    def encode_time(self, value: int | None) -> None:
+    def encode_time(self, value: Timestamp | datetime | int | None) -> None:
         """
-        Encodes a time, given as nanoseconds since the Unix epoch, as an int64. None
-        is Go's zero time, which is encoded as 0. Use datetime_to_ns to convert a
-        datetime.
+        Encodes a time as its nanoseconds since the Unix epoch, as an int64. The time
+        is a Timestamp, a datetime with a time zone, or an int of nanoseconds since
+        the epoch. None is Go's zero time, which is encoded as 0.
 
-        Raises LaniUnrepresentableTime for 0, since the epoch itself cannot be told
-        apart from the zero time, and for a time outside the range of an int64.
+        Raises LaniUnrepresentableTime for the epoch itself, since it cannot be told
+        apart from the zero time, for a time outside the range of an int64, and for a
+        datetime without a time zone.
         """
         if value is None:
             self.encode_int64(0)
             return
-        if value == 0:
+
+        if isinstance(value, datetime):
+            value = Timestamp.from_datetime(value)
+        elif not isinstance(value, Timestamp):
+            value = Timestamp(value)
+
+        if value.nanoseconds == 0:
             raise LaniUnrepresentableTime(
                 "lani cannot encode the Unix epoch, since 0 is the zero time"
             )
-        if not MIN_INT64 <= value <= MAX_INT64:
-            raise LaniUnrepresentableTime(
-                f"{value} is out of the range of lani unix nanoseconds, from "
-                f"{MIN_INT64} to {MAX_INT64}"
-            )
-        self.encode_int64(value)
+        self.encode_int64(value.nanoseconds)
 
     def encode_struct(self, value: "Encodable | None") -> None:
         """
