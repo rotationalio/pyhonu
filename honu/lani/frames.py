@@ -110,9 +110,34 @@ class FrameReader:
         whole frame has not been fed yet. Raises LaniInvalidVarint if the size of the
         frame is not a uvarint.
         """
+        span = self._frame_at(self._offset)
+        if span is None:
+            return None
+        start, self._offset = span
+        return bytes(self._buffer[start : self._offset])
+
+    def read_kind_frame(self) -> tuple[int, bytes] | None:
+        """
+        Returns the next kind byte and the encoding of the frame that follows it, as
+        in an object stream, or None if they have not both been fed yet.
+        """
+        if self.pending < 1:
+            return None
+        span = self._frame_at(self._offset + 1)
+        if span is None:
+            return None
+        kind = self._buffer[self._offset]
+        start, self._offset = span
+        return kind, bytes(self._buffer[start : self._offset])
+
+    def _frame_at(self, position: int) -> tuple[int, int] | None:
+        """
+        Returns where the encoding of the frame whose size is at a position of the
+        buffer starts and ends, or None if the whole frame has not been fed yet.
+        """
         # The size is decoded only once all of its bytes have arrived: the last byte
         # of a uvarint is the first without its high bit set.
-        header = bytes(self._buffer[self._offset : self._offset + MAX_VARINT_LENGTH])
+        header = bytes(self._buffer[position : position + MAX_VARINT_LENGTH])
         if all(byte & VARINT_MORE for byte in header):
             if len(header) == MAX_VARINT_LENGTH:
                 raise LaniInvalidVarint("a lani varint holds more than 64 bits")
@@ -120,12 +145,10 @@ class FrameReader:
 
         decoder = Decoder(header)
         size = decoder.decode_uvarint()
-        start = self._offset + decoder.offset
+        start = position + decoder.offset
         if size > len(self._buffer) - start:
             return None
-
-        self._offset = start + size
-        return bytes(self._buffer[start : self._offset])
+        return start, start + size
 
     def __iter__(self) -> Iterator[bytes]:
         """

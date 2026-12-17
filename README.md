@@ -142,6 +142,24 @@ Timestamp.from_datetime(datetime.now(UTC))
 
 `Encoder.encode_time` also takes a `datetime` with a time zone or an `int` of nanoseconds, and `Decoder.decode_time` returns a `Timestamp`.
 
+The metadata types (`Metadata`, `Collection`, `Database`, `Version`, and the types they hold) and the API replies (`Reply`, `StatusReply`, `CountReply`, `RestoreRequest`, `StreamStatus`) all encode and decode with `marshal` and `unmarshal`. A region is written as its numeric code; a code this client does not know decodes as its digits, such as `"9999"`.
+
+An `Object` encodes in the stored object format: the storage version (1), the document, and the metadata. A tombstone stores an empty document. `honu.streams` reads the bodies that hold many values, as their chunks arrive:
+
+- An object stream is a stored object for each object, then a `StreamStatus` that ends the stream. `ObjectStreamReader` returns the objects as they complete, and its `close` method returns the status, or raises `LaniTruncated` if the stream ended before it.
+- A collection list is a frame for each collection; an empty body is an empty list. `CollectionListReader` returns the collections as they complete.
+
+```python
+from honu.streams import ObjectStreamReader
+
+reader = ObjectStreamReader()
+for chunk in body:
+    reader.feed(chunk)
+    for obj in reader:
+        print(obj.metadata.object_id)
+status = reader.close()  # StreamStatus(code=200, message="", count=2)
+```
+
 ### TLS
 
 The client speaks only HTTP/2, and uses TLS 1.3 or later in every mode except `disable`. The `tlsmode` option sets how it connects:

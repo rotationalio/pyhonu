@@ -17,7 +17,7 @@ import pytest
 from mocks import DSN as NO_DATABASE_DSN
 from mocks import Replies
 
-from honu.lani import Timestamp
+from honu.lani import Timestamp, marshal, unmarshal
 from honu.client import Client, AsyncClient
 from honu.objects import Object, ObjectState
 from honu.metadata import Scalar, Version, Metadata, SchemaVersion
@@ -32,6 +32,7 @@ from honu.exceptions import (
     VersionMismatch,
     ServiceUnavailable,
 )
+from honu.lani.exceptions import LaniUnknownCode
 
 OBJECTS = Path(__file__).parent / "testdata" / "objects"
 DSN = "honu://localhost/reef?tlsmode=disable"
@@ -118,6 +119,30 @@ def test_object_repr():
     assert "<5000 bytes>" in repr(obj)
     assert "quack" not in repr(obj)
     assert repr(obj).startswith("Object(metadata=Metadata(")
+
+
+def test_object_lani():
+    """
+    A stored object is the storage version, the document, and the metadata, and a
+    tombstone stores no document.
+    """
+    metadata = Metadata(
+        object_id=OBJECT_ID, version=Version(Scalar(1, 1)), mime="text/plain"
+    )
+    for obj in (Object(metadata, b"quack"), Object(metadata, b"")):
+        data = marshal(obj)
+        assert unmarshal(data, Object) == obj
+
+
+def test_object_lani_storage_version():
+    """
+    An object stored in a storage version this client does not know is an error,
+    not a misread.
+    """
+    data = bytearray(marshal(Object(Metadata(), b"quack")))
+    data[1] = 2  # the byte after the frame's one-byte length
+    with pytest.raises(LaniUnknownCode, match="storage version 2"):
+        unmarshal(bytes(data), Object)
 
 
 def test_object_state():

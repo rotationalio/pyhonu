@@ -12,6 +12,7 @@ instead, set HONU_LANI_GOLDEN to its path.
 import io
 import os
 import json
+import base64
 import zipfile
 import warnings
 
@@ -19,13 +20,20 @@ from uuid import UUID
 from typing import Any
 from pathlib import Path
 from dataclasses import dataclass
-from collections.abc import Callable
+from collections.abc import Mapping, Callable, Sequence
 
 import httpx
 import pytest
 
 from honu.api import Reply, CountReply, StatusReply, StreamStatus, RestoreRequest
 from honu.lani import Decoder, Encoder, Timestamp, marshal, unmarshal
+from honu.objects import Object
+from honu.streams import (
+    ObjectStreamReader,
+    CollectionListReader,
+    encode_object_stream,
+    encode_collection_list,
+)
 from honu.metadata import (
     Field,
     Index,
@@ -251,3 +259,95 @@ def test_golden_types(golden: list[Vector], subtests: pytest.Subtests):
             value = parse(vector.value)
             assert marshal(value).hex() == vector.data.hex()
             assert unmarshal(vector.data, type(value)) == parse(vector.decoded)
+
+
+def parse_object(value: Mapping[str, Any]) -> Object:
+    """
+    Returns the object of a golden body: its metadata, and its data in base64, which
+    is null or empty for no data.
+    """
+    return Object(
+        metadata=Metadata.from_json(value["metadata"]),
+        data=base64.b64decode(value["data"] or ""),
+    )
+
+
+def parse_object_stream(
+    value: Sequence[Mapping[str, Any]],
+) -> tuple[list[Object], StreamStatus]:
+    """
+    Returns the objects and the status of a golden object stream, a list of
+    {"object": ...} items that ends with one {"status": ...} item.
+    """
+    *objects, status = value
+    return (
+        [parse_object(item["object"]) for item in objects],
+        StreamStatus.from_json(status["status"]),
+    )
+
+
+def read_object_stream(data: bytes, chunk: int) -> tuple[list[Object], StreamStatus]:
+    """
+    Returns the objects and the status of an object stream, fed to the reader in
+    chunks of the given size.
+    """
+    reader = ObjectStreamReader()
+    objects: list[Object] = []
+    for start in range(0, len(data), chunk):
+        reader.feed(data[start : start + chunk])
+        objects.extend(reader)
+    return objects, reader.close()
+
+
+def bodies(golden: list[Vector]) -> list[Vector]:
+    return [vector for vector in golden if vector.file.startswith("bodies/")]
+
+
+def test_golden_files(golden: list[Vector]):
+    """
+    Every golden vector is a primitive, a type, or a body, so none is skipped.
+    """
+    assert len(primitives(golden)) + len(types(golden)) + len(bodies(golden)) == len(
+        golden
+    )
+
+
+def test_golden_bodies(golden: list[Vector], subtests: pytest.Subtests):
+    """
+    Each body vector is the encoding of the objects or collections parsed from its
+    JSON, and decodes to the same values, whether it arrives whole or a byte at a
+    time.
+    """
+    vectors = bodies(golden)
+    assert vectors
+    assert {vector.type for vector in vectors} <= {
+        "Object",
+        "ObjectStream",
+        "CollectionList",
+    }
+    for vector in vectors:
+        with subtests.test(vector.name, description=vector.description):
+            match vector.type:
+                case "Object":
+                    value = parse_object(vector.value)
+                    assert marshal(value).hex() == vector.data.hex()
+                    decoded = unmarshal(vector.data, Object)
+                    assert decoded == parse_object(vector.decoded)
+
+                case "ObjectStream":
+                    objects, status = parse_object_stream(vector.value)
+                    data = encode_object_stream(objects, status)
+                    assert data.hex() == vector.data.hex()
+                    expected = parse_object_stream(vector.decoded)
+                    for chunk in (len(vector.data) or 1, 1):
+                        assert read_object_stream(vector.data, chunk) == expected
+
+                case _:
+                    collections = [Collection.from_json(item) for item in vector.value]
+                    data = encode_collection_list(collections)
+                    assert data.hex() == vector.data.hex()
+                    expected = [Collection.from_json(c) for c in vector.decoded]
+                    reader = CollectionListReader()
+                    reader.feed(vector.data)
+                    assert list(reader) == expected
+                    reader.close()

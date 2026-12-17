@@ -193,3 +193,21 @@ def marshal_bytes(payload: bytes) -> bytes:
     encoder = Encoder()
     encoder.encode_bytes(payload)
     return encoder.getvalue()
+
+
+def test_frame_reader_kind_frames():
+    """
+    A kind byte and its frame are returned together, only once both have been fed.
+    """
+    data = bytes.fromhex("0102080c" + "0200")
+    reader = FrameReader()
+    reader.feed(data[:1])
+    assert reader.read_kind_frame() is None
+    reader.feed(data[1:3])
+    assert reader.read_kind_frame() is None
+    assert reader.pending == 3
+    reader.feed(data[3:])
+    assert reader.read_kind_frame() == (1, bytes.fromhex("080c"))
+    assert reader.read_kind_frame() == (2, b"")
+    assert reader.read_kind_frame() is None
+    reader.close()
