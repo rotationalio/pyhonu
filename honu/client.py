@@ -358,6 +358,15 @@ class BaseClient:
         path = self._version_path(collection_id, object_id, version)
         return build_request(self.endpoint, "GET", path, headers={"Accept": "*/*"})
 
+    def _retrieve_version_metadata_request(
+        self, collection_id: str, object_id: str, version: Scalar
+    ) -> httpx.Request:
+        """
+        Returns a request for the metadata of the version of the object.
+        """
+        path = f"{self._version_path(collection_id, object_id, version)}/meta"
+        return build_request(self.endpoint, "GET", path, reply=Metadata)
+
     def _delete_object_request(
         self, collection_id: str, object_id: str, destroy: bool
     ) -> httpx.Request:
@@ -794,6 +803,18 @@ class Client(BaseClient):
         request = self._retrieve_version_request(collection_id, object_id, version)
         return decode_object(self._send(request))
 
+    def retrieve_version_metadata(
+        self, collection_id: str, object_id: str, version: Scalar
+    ) -> Metadata:
+        """
+        Returns the metadata of the version of the object, without its document.
+        Raises the errors of retrieve_version.
+        """
+        request = self._retrieve_version_metadata_request(
+            collection_id, object_id, version
+        )
+        return read_reply(self._send(request), Metadata)
+
     def retrieve_metadata(self, collection_id: str, object_id: str) -> Metadata:
         """
         Returns the metadata of the latest version of the object, without its
@@ -1123,6 +1144,18 @@ class AsyncClient(BaseClient):
         """
         request = self._retrieve_version_request(collection_id, object_id, version)
         return decode_object(await self._send(request))
+
+    async def retrieve_version_metadata(
+        self, collection_id: str, object_id: str, version: Scalar
+    ) -> Metadata:
+        """
+        Returns the metadata of a version of an object (see
+        Client.retrieve_version_metadata).
+        """
+        request = self._retrieve_version_metadata_request(
+            collection_id, object_id, version
+        )
+        return read_reply(await self._send(request), Metadata)
 
     async def retrieve_metadata(self, collection_id: str, object_id: str) -> Metadata:
         """
