@@ -17,6 +17,7 @@ __all__ = [
     "LaniInvalidULID",
     "LaniInvalidVarint",
     "LaniOutOfRange",
+    "LaniTrailingData",
     "LaniTruncated",
     "LaniUnrepresentableTime",
 ]
@@ -92,3 +93,13 @@ class LaniUnrepresentableTime(LaniError):
     """
 
     default_message = "the time cannot be represented as lani unix nanoseconds"
+
+
+class LaniTrailingData(LaniError):
+    """
+    Bytes are left over after a lani value: the data holds more than one frame, or a
+    frame holds more than the value that was decoded from it, such as the frame of
+    another type.
+    """
+
+    default_message = "lani data remains after the value was decoded"

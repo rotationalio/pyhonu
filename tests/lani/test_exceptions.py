@@ -14,6 +14,7 @@ from honu.lani.exceptions import (
     LaniTruncated,
     LaniOutOfRange,
     LaniInvalidULID,
+    LaniTrailingData,
     LaniInvalidString,
     LaniInvalidVarint,
     LaniInvalidBoolean,
@@ -53,6 +54,11 @@ from honu.lani.exceptions import (
             LaniUnrepresentableTime,
             "the time cannot be represented as lani unix nanoseconds",
             id="unrepresentable-time",
+        ),
+        pytest.param(
+            LaniTrailingData,
+            "lani data remains after the value was decoded",
+            id="trailing-data",
         ),
     ],
 )

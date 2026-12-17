@@ -7,6 +7,7 @@ Lani has no field names or type tags: each type writes its fields in a fixed ord
 with an Encoder, and reads them back in the same order with a Decoder.
 """
 
+from .frames import FrameReader, decode, marshal, unmarshal
 from .decoder import Decoder, Decodable
 from .encoder import Encoder, Encodable
 from .timestamps import MAX_TIME, MIN_TIME, datetime_to_ns, ns_to_datetime
@@ -18,6 +19,10 @@ __all__ = [
     "Decoder",
     "Encodable",
     "Encoder",
+    "FrameReader",
     "datetime_to_ns",
+    "decode",
+    "marshal",
     "ns_to_datetime",
+    "unmarshal",
 ]

@@ -10,6 +10,7 @@ from ..ulid import ulid_from_bytes
 from .encoder import MAX_UINT32, VARINT_BITS, VARINT_MASK, VARINT_MORE
 from .exceptions import (
     LaniTruncated,
+    LaniTrailingData,
     LaniInvalidString,
     LaniInvalidVarint,
     LaniInvalidBoolean,
@@ -214,6 +215,27 @@ class Decoder:
         except Exception:
             self.offset = offset
             raise
+
+    def decode_frame[T: Decodable](self, kind: type[T]) -> T:
+        """
+        Decodes a value from a frame: the size of its encoding as a uvarint, followed
+        by the encoding. Raises LaniTruncated if the data ends before the frame does,
+        or the frame before the value does, and LaniTrailingData if the value does
+        not use all of the frame.
+        """
+        offset = self.offset
+        try:
+            frame = Decoder(self.decode_bytes())
+            value = kind.decode_lani(frame)
+            if frame.remaining:
+                raise LaniTrailingData(
+                    f"{frame.remaining} bytes remain after the lani {kind.__name__} "
+                    "was decoded"
+                )
+        except Exception:
+            self.offset = offset
+            raise
+        return value
 
     def _read(self, length: int) -> bytes:
         """

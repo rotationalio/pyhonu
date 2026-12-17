@@ -212,6 +212,16 @@ class Encoder:
             del self._buffer[length:]
             raise
 
+    def encode_frame(self, value: "Encodable") -> None:
+        """
+        Encodes a value as a frame: the size of its encoding as a uvarint, followed
+        by the encoding. Frames are written only at the top level, one value after
+        another; a struct inside another struct is a nested struct.
+        """
+        inner = Encoder()
+        value.encode_lani(inner)
+        self.encode_bytes(inner._buffer)
+
 
 class Encodable(Protocol):
     """
