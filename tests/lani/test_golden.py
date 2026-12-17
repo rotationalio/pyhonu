@@ -24,6 +24,7 @@ from collections.abc import Callable
 import httpx
 import pytest
 
+from honu.api import Reply, CountReply, StatusReply, StreamStatus, RestoreRequest
 from honu.lani import Decoder, Encoder, Timestamp, marshal, unmarshal
 from honu.metadata import (
     Field,
@@ -39,6 +40,7 @@ from honu.metadata import (
     AccessControl,
     SchemaVersion,
 )
+from honu.exceptions import ErrorDetail
 
 GOLDEN_URL = "https://honudb.dev/lani/golden.zip"
 GOLDEN_ENV = "HONU_LANI_GOLDEN"
@@ -222,6 +224,12 @@ TYPES: dict[str, Callable[[Any], Any]] = {
     "Metadata": Metadata.from_json,
     "Collection": Collection.from_json,
     "Database": Database.from_json,
+    "Reply": Reply.from_json,
+    "DetailError": lambda value: ErrorDetail(**value),
+    "StatusReply": StatusReply.from_json,
+    "CountReply": CountReply.from_json,
+    "RestoreRequest": RestoreRequest.from_json,
+    "StreamStatus": StreamStatus.from_json,
 }
 
 
@@ -234,8 +242,9 @@ def test_golden_types(golden: list[Vector], subtests: pytest.Subtests):
     Each type vector is the frame of the model parsed from its JSON, and decodes to
     the same model.
     """
-    vectors = [vector for vector in types(golden) if vector.type in TYPES]
+    vectors = types(golden)
     assert vectors
+    assert {vector.type for vector in vectors} <= TYPES.keys()
     for vector in vectors:
         with subtests.test(vector.name, description=vector.description):
             parse = TYPES[vector.type]

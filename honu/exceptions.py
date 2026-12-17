@@ -14,7 +14,7 @@ version mismatch (412), and service unavailable (503) apart. The messages and th
 import json
 
 from http import HTTPStatus
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 from dataclasses import dataclass
 from collections.abc import Iterable
 
@@ -22,6 +22,9 @@ import httpx
 import msgpack
 
 if TYPE_CHECKING:
+    # Imported for type checking only: the lani package imports this module, so
+    # this module must not import lani when it is loaded.
+    from .lani import Decoder, Encoder
     from .metadata import Metadata
 
 __all__ = [
@@ -350,6 +353,14 @@ class ErrorDetail:
 
     field: str
     error: str
+
+    def encode_lani(self, encoder: "Encoder") -> None:
+        encoder.encode_string(self.field)
+        encoder.encode_string(self.error)
+
+    @classmethod
+    def decode_lani(cls, decoder: "Decoder") -> Self:
+        return cls(field=decoder.decode_string(), error=decoder.decode_string())
 
 
 class APIError(HonuError):
