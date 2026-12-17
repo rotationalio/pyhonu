@@ -1,0 +1,417 @@
+"""
+Test the object methods against each test replica, with both clients. They mirror
+the object tests of the Go client (pkg/client/objects_test.go), and add the MIME
+types that the client detects and the tombstones of deleted objects.
+"""
+
+from collections.abc import Iterator, AsyncIterator
+
+import pytest
+
+import honu
+
+from honu.ulid import new_ulid
+from honu.client import Client, AsyncClient
+from honu.objects import ObjectState
+from honu.metadata import Scalar, SchemaVersion
+from honu.exceptions import (
+    Deleted,
+    APIError,
+    NotFound,
+    AlreadyExists,
+    InvalidRequest,
+    VersionMismatch,
+)
+
+pytestmark = pytest.mark.integration
+
+# The process ID of the replicas (HONU_PID in docker-compose.yaml).
+PID = 1
+
+TEXT = "text/plain"
+NO_COLLECTION = "collection with specified ID or name does not exist"
+
+
+def reset(client: Client) -> None:
+    """
+    Drops every collection, with its objects, and creates the ducks collection.
+    """
+    for collection in client.list_collections():
+        client.delete_collection(collection.id or collection.name)
+    client.create_collection("ducks")
+
+
+async def async_reset(client: AsyncClient) -> None:
+    for collection in await client.list_collections():
+        await client.delete_collection(collection.id or collection.name)
+    await client.create_collection("ducks")
+
+
+@pytest.fixture
+def honu_client(client: Client) -> Iterator[Client]:
+    """
+    A blocking client of each test replica with an empty ducks collection.
+    """
+    reset(client)
+    yield client
+    reset(client)
+
+
+@pytest.fixture
+async def async_honu(async_client: AsyncClient) -> AsyncIterator[AsyncClient]:
+    """
+    An asyncio client of each test replica with an empty ducks collection.
+    """
+    await async_reset(async_client)
+    yield async_client
+    await async_reset(async_client)
+
+
+def version(metadata: honu.Metadata) -> Scalar:
+    """
+    Returns the scalar of the metadata's version, which every stored object has.
+    """
+    assert metadata.version is not None
+    return metadata.version.scalar
+
+
+def object_id(metadata: honu.Metadata) -> str:
+    """
+    Returns the object ID of the metadata, which every stored object has.
+    """
+    assert metadata.object_id is not None
+    return metadata.object_id
+
+
+##########################################################################
+## Create
+##########################################################################
+
+
+def test_create_object(honu_client: Client):
+    schema = SchemaVersion("duck", 1)
+    owner = new_ulid()
+
+    mallard = honu_client.create_object(
+        "ducks", b"quack", TEXT, schema=schema, owner=owner
+    )
+    assert mallard.object_id is not None
+    assert version(mallard).pid == PID
+    assert mallard.mime == TEXT
+    assert mallard.schema == schema
+    assert mallard.owner == owner
+    assert mallard.collection_id is not None
+
+    teal_id = new_ulid()
+    teal = honu_client.create_object("ducks", b"teal", TEXT, object_id=teal_id.lower())
+    assert teal.object_id == teal_id
+
+    with pytest.raises(AlreadyExists):
+        honu_client.create_object("ducks", b"again", TEXT, object_id=teal_id)
+
+    with pytest.raises(APIError) as info:
+        honu_client.create_object("ducks", b"no type", "")
+    assert info.value.status_code == 415
+
+    with pytest.raises(NotFound, match=NO_COLLECTION):
+        honu_client.create_object("geese", b"honk", TEXT)
+
+
+@pytest.mark.anyio
+async def test_async_create_object(async_honu: AsyncClient):
+    mallard = await async_honu.create_object(
+        "ducks", b"quack", TEXT, schema=SchemaVersion("duck", 1)
+    )
+    assert mallard.object_id is not None
+    assert version(mallard).pid == PID
+    assert mallard.schema == SchemaVersion("duck", 1)
+
+    with pytest.raises(AlreadyExists):
+        await async_honu.create_object(
+            "ducks", b"again", TEXT, object_id=object_id(mallard)
+        )
+
+    with pytest.raises(NotFound):
+        await async_honu.create_object("geese", b"honk", TEXT)
+
+
+@pytest.mark.parametrize(
+    "data,mime",
+    [
+        pytest.param(b'{"name": "Mallard"}', "application/json", id="json"),
+        pytest.param("quack 🦆".encode(), "text/plain; charset=utf-8", id="text"),
+        pytest.param(b"\x00\x01\x02", "application/octet-stream", id="binary"),
+    ],
+)
+def test_create_object_detects_mime(honu_client: Client, data: bytes, mime: str):
+    """
+    The replica stores the MIME type that the client detects, and returns the
+    document with it.
+    """
+    created = honu_client.create_object("ducks", data)
+    assert created.mime == mime
+
+    obj = honu_client.retrieve_object("ducks", object_id(created))
+    assert obj.data == data
+    assert obj.metadata.mime == mime
+
+
+##########################################################################
+## Exists
+##########################################################################
+
+
+def test_object_exists(honu_client: Client):
+    live = honu_client.create_object("ducks", b"live", TEXT)
+    deleted = honu_client.create_object("ducks", b"deleted", TEXT)
+    destroyed = honu_client.create_object("ducks", b"destroyed", TEXT)
+    honu_client.delete_object("ducks", object_id(deleted))
+    honu_client.destroy_object("ducks", object_id(destroyed))
+
+    for metadata, state in (
+        (live, ObjectState.LIVE),
+        (deleted, ObjectState.DELETED),
+        (destroyed, ObjectState.DELETED),
+    ):
+        assert honu_client.object_exists("ducks", object_id(metadata)) is state
+    assert honu_client.object_exists("ducks", new_ulid()) is ObjectState.NOT_FOUND
+
+    # The reply to HEAD has no body, so a missing collection cannot be told apart.
+    state = honu_client.object_exists("geese", object_id(live))
+    assert state is ObjectState.NOT_FOUND
+
+
+@pytest.mark.anyio
+async def test_async_object_exists(async_honu: AsyncClient):
+    live = await async_honu.create_object("ducks", b"live", TEXT)
+    oid = object_id(live)
+    assert await async_honu.object_exists("ducks", oid) is ObjectState.LIVE
+
+    await async_honu.delete_object("ducks", oid)
+    assert await async_honu.object_exists("ducks", oid) is ObjectState.DELETED
+    assert await async_honu.object_exists("ducks", new_ulid()) is (
+        ObjectState.NOT_FOUND
+    )
+
+
+##########################################################################
+## Retrieve
+##########################################################################
+
+
+def test_retrieve_object(honu_client: Client):
+    owner = new_ulid()
+    mallard = honu_client.create_object(
+        "ducks", b"quack", TEXT, schema=SchemaVersion("duck", 1, 2, 3), owner=owner
+    )
+    oid = object_id(mallard)
+
+    obj = honu_client.retrieve_object("ducks", oid)
+    assert obj.data == b"quack"
+    assert obj.metadata.object_id == oid
+    assert version(obj.metadata) == version(mallard)
+    assert obj.metadata.mime == TEXT
+    assert obj.metadata.schema == SchemaVersion("duck", 1, 2, 3)
+    assert obj.metadata.owner == owner
+    assert obj.metadata.created == mallard.created
+
+    meta = honu_client.retrieve_metadata("ducks", oid)
+    assert meta == mallard
+
+    honu_client.delete_object("ducks", oid)
+    with pytest.raises(Deleted):
+        honu_client.retrieve_object("ducks", oid)
+    with pytest.raises(Deleted):
+        honu_client.retrieve_metadata("ducks", oid)
+
+    missing = new_ulid()
+    with pytest.raises(NotFound) as info:
+        honu_client.retrieve_object("ducks", missing)
+    assert type(info.value) is NotFound
+    with pytest.raises(NotFound) as info:
+        honu_client.retrieve_metadata("ducks", missing)
+    assert type(info.value) is NotFound
+
+    with pytest.raises(NotFound, match=NO_COLLECTION):
+        honu_client.retrieve_object("geese", missing)
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_object(async_honu: AsyncClient):
+    mallard = await async_honu.create_object("ducks", b"quack", TEXT)
+    oid = object_id(mallard)
+
+    obj = await async_honu.retrieve_object("ducks", oid)
+    assert obj.data == b"quack"
+    assert version(obj.metadata) == version(mallard)
+    assert await async_honu.retrieve_metadata("ducks", oid) == mallard
+
+    with pytest.raises(NotFound):
+        await async_honu.retrieve_object("ducks", new_ulid())
+
+
+def test_retrieve_deleted_object_tombstone(honu_client: Client):
+    """
+    Retrieving a deleted object raises Deleted with its tombstone, the version that
+    follows the deleted one.
+    """
+    group = new_ulid()
+    mallard = honu_client.create_object("ducks", b"quack", TEXT, group=group)
+    oid = object_id(mallard)
+    honu_client.delete_object("ducks", oid)
+
+    with pytest.raises(Deleted) as info:
+        honu_client.retrieve_object("ducks", oid)
+
+    tombstone = info.value.tombstone
+    assert tombstone is not None
+    assert tombstone.object_id == oid
+    assert tombstone.is_tombstone
+    assert version(tombstone) > version(mallard)
+    assert tombstone.group == group
+    assert tombstone.created == mallard.created
+
+
+##########################################################################
+## Update
+##########################################################################
+
+
+def test_update_object(honu_client: Client):
+    owner = new_ulid()
+    mallard = honu_client.create_object("ducks", b"quack", TEXT, owner=owner)
+    oid = object_id(mallard)
+
+    updated = honu_client.update_object(
+        "ducks", oid, b"QUACK", TEXT, expected=version(mallard)
+    )
+    assert version(updated) > version(mallard)
+    assert updated.owner == owner
+    assert honu_client.retrieve_object("ducks", oid).data == b"QUACK"
+
+    stale = version(mallard)
+    with pytest.raises(VersionMismatch):
+        honu_client.update_object("ducks", oid, b"stale", TEXT, expected=stale)
+
+    latest = honu_client.update_object("ducks", oid, b"unconditional", TEXT)
+    assert version(latest) > version(updated)
+
+    with pytest.raises(InvalidRequest, match="the object needs an ID"):
+        honu_client.update_object("ducks", "", b"no id", TEXT)
+
+    with pytest.raises(NotFound) as info:
+        honu_client.update_object("ducks", new_ulid(), b"never stored", TEXT)
+    assert type(info.value) is NotFound
+
+    honu_client.delete_object("ducks", oid)
+    with pytest.raises(Deleted):
+        honu_client.update_object("ducks", oid, b"deleted", TEXT)
+
+
+@pytest.mark.anyio
+async def test_async_update_object(async_honu: AsyncClient):
+    mallard = await async_honu.create_object("ducks", b"quack", TEXT)
+    oid = object_id(mallard)
+
+    updated = await async_honu.update_object(
+        "ducks", oid, b"QUACK", expected=version(mallard)
+    )
+    assert version(updated) > version(mallard)
+    assert updated.mime == "text/plain; charset=utf-8"
+
+    with pytest.raises(VersionMismatch):
+        await async_honu.update_object(
+            "ducks", oid, b"stale", TEXT, expected=version(mallard)
+        )
+
+
+##########################################################################
+## Delete and destroy
+##########################################################################
+
+
+def test_delete_object(honu_client: Client):
+    mallard = honu_client.create_object("ducks", b"quack", TEXT)
+    oid = object_id(mallard)
+    honu_client.delete_object("ducks", oid)
+
+    with pytest.raises(Deleted):
+        honu_client.retrieve_object("ducks", oid)
+
+    for missing in (oid, new_ulid()):
+        with pytest.raises(NotFound) as info:
+            honu_client.delete_object("ducks", missing)
+        assert type(info.value) is NotFound
+
+
+@pytest.mark.anyio
+async def test_async_delete_object(async_honu: AsyncClient):
+    mallard = await async_honu.create_object("ducks", b"quack", TEXT)
+    oid = object_id(mallard)
+    await async_honu.delete_object("ducks", oid)
+
+    with pytest.raises(Deleted):
+        await async_honu.retrieve_object("ducks", oid)
+    with pytest.raises(NotFound):
+        await async_honu.delete_object("ducks", oid)
+
+
+def test_destroy_object(honu_client: Client):
+    live = honu_client.create_object("ducks", b"live", TEXT)
+    deleted = honu_client.create_object("ducks", b"deleted", TEXT)
+    honu_client.delete_object("ducks", object_id(deleted))
+
+    for metadata in (live, deleted):
+        oid = object_id(metadata)
+        honu_client.destroy_object("ducks", oid)
+
+        with pytest.raises(Deleted):
+            honu_client.retrieve_object("ducks", oid)
+
+        with pytest.raises(NotFound) as info:
+            honu_client.destroy_object("ducks", oid)
+        assert type(info.value) is NotFound
+
+    with pytest.raises(NotFound):
+        honu_client.destroy_object("ducks", new_ulid())
+
+
+@pytest.mark.anyio
+async def test_async_destroy_object(async_honu: AsyncClient):
+    mallard = await async_honu.create_object("ducks", b"quack", TEXT)
+    oid = object_id(mallard)
+    await async_honu.destroy_object("ducks", oid)
+
+    assert await async_honu.object_exists("ducks", oid) is ObjectState.DELETED
+    with pytest.raises(NotFound):
+        await async_honu.destroy_object("ducks", oid)
+
+
+##########################################################################
+## Count
+##########################################################################
+
+
+def test_count_objects(honu_client: Client):
+    assert honu_client.count_objects("ducks") == 0
+
+    created = [
+        honu_client.create_object("ducks", name, TEXT)
+        for name in (b"mallard", b"teal", b"wigeon", b"pintail")
+    ]
+    honu_client.delete_object("ducks", object_id(created[0]))
+    honu_client.destroy_object("ducks", object_id(created[1]))
+    assert honu_client.count_objects("ducks") == 2
+
+    with pytest.raises(NotFound, match=NO_COLLECTION):
+        honu_client.count_objects("geese")
+
+
+@pytest.mark.anyio
+async def test_async_count_objects(async_honu: AsyncClient):
+    assert await async_honu.count_objects("ducks") == 0
+    await async_honu.create_object("ducks", b"mallard", TEXT)
+    assert await async_honu.count_objects("ducks") == 1
+
+    with pytest.raises(NotFound):
+        await async_honu.count_objects("geese")
