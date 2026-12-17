@@ -50,7 +50,8 @@ objects.
   `uv sync --locked`, which fails if the lock file is out of date.
 - The version is in two places. To release, bump it in `pyproject.toml` with
   `uv version --bump`, then change `__version__` in `honu/__init__.py` to match; a
-  test checks that the two agree.
+  test checks that the two agree. Then follow the Release section of `README.md`:
+  publishing a GitHub release tagged `v` and the version uploads it to PyPI.
 - Update this file when project conventions change.
 
 ## Testing Rules

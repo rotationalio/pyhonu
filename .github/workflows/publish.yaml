@@ -19,8 +19,45 @@ jobs:
         with:
           python-version: "3.12"
 
+      # A release tagged v0.2.0 must publish version 0.2.0 of the package.
+      - name: Check Release Tag
+        run: |
+          version="$(uv version --short)"
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::the release tag $GITHUB_REF_NAME does not match the package version $version"
+            exit 1
+          fi
+
       - name: Build Distribution
         run: uv build
 
       - name: Check Distribution
         run: uvx twine check --strict dist/*
+
+      - name: Upload Distribution
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    # PyPI trusts this workflow and environment to publish honudb (trusted publishing),
+    # so the upload needs no API token.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/honudb/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download Distribution
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish Distribution
+        uses: pypa/gh-action-pypi-publish@release/v1
