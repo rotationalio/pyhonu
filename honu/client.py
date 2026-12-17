@@ -348,6 +348,16 @@ class BaseClient:
         path = f"{self._object_path(collection_id, object_id)}/meta"
         return build_request(self.endpoint, "GET", path, reply=Metadata)
 
+    def _retrieve_version_request(
+        self, collection_id: str, object_id: str, version: Scalar
+    ) -> httpx.Request:
+        """
+        Returns a request for the version of the object, which the replica sends
+        in the document's own type, as in a retrieve of the latest version.
+        """
+        path = self._version_path(collection_id, object_id, version)
+        return build_request(self.endpoint, "GET", path, headers={"Accept": "*/*"})
+
     def _delete_object_request(
         self, collection_id: str, object_id: str, destroy: bool
     ) -> httpx.Request:
@@ -436,6 +446,23 @@ class BaseClient:
         path = self._objects_path(collection_id)
         # A ULID has only letters and digits, so it needs no escaping.
         return f"{path}/{check_object_id(object_id)}"
+
+    def _versions_path(self, collection_id: str, object_id: str) -> str:
+        """
+        Returns the path of the versions of the object with the ID in the
+        collection with the ID or name, such as
+        /v1/db/reef/clct/ducks/obj/01KCDH9B8XQ0A1N7V5JZQ2R3T0/ver. Raises
+        NoDatabase and InvalidRequest as _object_path does.
+        """
+        return f"{self._object_path(collection_id, object_id)}/ver"
+
+    def _version_path(self, collection_id: str, object_id: str, version: Scalar) -> str:
+        """
+        Returns the path of the version of the object, such as
+        /v1/db/reef/clct/ducks/obj/01KCDH9B8XQ0A1N7V5JZQ2R3T0/ver/1.2. Raises
+        NoDatabase and InvalidRequest as _object_path does.
+        """
+        return f"{self._versions_path(collection_id, object_id)}/{version}"
 
     def _retry_delay(
         self, error: Exception, delays: Iterator[float], deadline: float
@@ -752,6 +779,19 @@ class Client(BaseClient):
         InvalidRequest without sending a request if the object ID is not a ULID.
         """
         request = self._retrieve_object_request(collection_id, object_id)
+        return decode_object(self._send(request))
+
+    def retrieve_version(
+        self, collection_id: str, object_id: str, version: Scalar
+    ) -> Object:
+        """
+        Returns the version of the object: its document as bytes, and its
+        metadata, which the replica sends as headers (see retrieve_object). Raises
+        NotFound if the object or version was never stored, Deleted if it was
+        deleted or destroyed, and InvalidRequest without sending a request if the
+        object ID is not a ULID.
+        """
+        request = self._retrieve_version_request(collection_id, object_id, version)
         return decode_object(self._send(request))
 
     def retrieve_metadata(self, collection_id: str, object_id: str) -> Metadata:
@@ -1073,6 +1113,15 @@ class AsyncClient(BaseClient):
         Returns the latest version of an object (see Client.retrieve_object).
         """
         request = self._retrieve_object_request(collection_id, object_id)
+        return decode_object(await self._send(request))
+
+    async def retrieve_version(
+        self, collection_id: str, object_id: str, version: Scalar
+    ) -> Object:
+        """
+        Returns a version of an object (see Client.retrieve_version).
+        """
+        request = self._retrieve_version_request(collection_id, object_id, version)
         return decode_object(await self._send(request))
 
     async def retrieve_metadata(self, collection_id: str, object_id: str) -> Metadata:
