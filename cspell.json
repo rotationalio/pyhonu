@@ -95,6 +95,8 @@
     "pkeyopt",
     "pyhonu",
     "pyhonutest",
+    "pypa",
+    "pypi",
     "pyproject",
     "pytest",
     "pytestmark",

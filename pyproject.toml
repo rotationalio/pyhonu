@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "honudb"
-version = "0.1.0"
+version = "0.2.0"
 description = "Python driver and API client for the Honu replicated database."
 readme = "README.md"
 license = "BSD-3-Clause"

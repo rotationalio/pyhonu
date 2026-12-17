@@ -319,4 +319,16 @@ HONU_LANI_GOLDEN=path/to/golden.zip uv run pytest tests/lani/test_golden.py
 
 ### Release
 
-To release a new version, bump it in `pyproject.toml` (for example with `uv version --bump minor`), then change `__version__` in `honu/__init__.py` to match. A test fails if the two disagree.
+Publishing a GitHub release uploads the package to [PyPI](https://pypi.org/project/honudb/) as `honudb`. To release version 0.3.0, for example:
+
+1. On a branch, bump the version in `pyproject.toml` with `uv version --bump minor`, then change `__version__` in `honu/__init__.py` to match. A test fails if the two disagree. Commit `uv.lock` too, since it records the version.
+2. Open a pull request and merge it once CI passes.
+3. Create and publish the release from `main`, with a tag of `v` and the version:
+
+   ```bash
+   gh release create v0.3.0 --target main --generate-notes
+   ```
+
+Publishing the release runs `.github/workflows/publish.yaml`. It checks that the tag matches the package version, builds the source distribution and wheel, checks them with `twine`, and uploads them to PyPI. If the tag does not match, the workflow fails before uploading anything; delete the release and its tag, fix the version or the tag, and publish again. PyPI never accepts the same version twice, so a version that was uploaded cannot be replaced, only followed by a new one.
+
+The upload uses [trusted publishing](https://docs.pypi.org/trusted-publishers/): PyPI accepts uploads from this repository's `publish.yaml` workflow in the `pypi` environment, so no API token is stored in GitHub. A maintainer of `honudb` on PyPI sets this up once, under the project's Settings → Publishing, with the owner `rotationalio`, the repository `pyhonu`, the workflow `publish.yaml`, and the environment `pypi`.

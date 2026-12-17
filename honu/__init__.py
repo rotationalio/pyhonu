@@ -78,7 +78,7 @@ from .lani.exceptions import (
 )
 
 # The package version; keep it in step with the version in pyproject.toml.
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
