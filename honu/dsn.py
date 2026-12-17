@@ -305,14 +305,23 @@ def parse_database(path: str) -> str:
     as a name with a space or a path with more than one part.
     """
     database = unquote(path.removeprefix("/"))
-    if database:
-        try:
-            validate_name(database)
-        except InvalidName as err:
-            raise InvalidDSN(
-                f"{InvalidDSN.default_message}: database {quoted(database)}: {err}"
-            ) from err
+    check_database(database)
     return database
+
+
+def check_database(database: str) -> None:
+    """
+    Raises InvalidDSN, caused by the InvalidName error, if the database of a DSN is not
+    empty and is not a valid database name.
+    """
+    if not database:
+        return
+    try:
+        validate_name(database)
+    except InvalidName as err:
+        raise InvalidDSN(
+            f"{InvalidDSN.default_message}: database {quoted(database)}: {err}"
+        ) from err
 
 
 def parse_port(port: str) -> int:

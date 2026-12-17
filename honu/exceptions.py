@@ -42,6 +42,7 @@ __all__ = [
     "NameCharacter",
     "NameDigitStart",
     "NoCACertificates",
+    "NoDatabase",
     "NotFound",
     "NotReady",
     "RequestFailed",
@@ -274,6 +275,17 @@ class ClientClosed(HonuError, RuntimeError):
     """
 
     default_message = "the client is closed"
+
+
+class NoDatabase(HonuError, RuntimeError):
+    """
+    A collection was accessed with a client whose DSN names no database. The client
+    can still manage databases.
+    """
+
+    default_message = (
+        "the dsn must name a database to access its collections, objects, and indexes"
+    )
 
 
 class InvalidRequest(HonuError, ValueError):

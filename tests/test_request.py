@@ -81,10 +81,10 @@ def test_build_request():
 
 def test_build_request_with_data():
     data = {"name": "ducks", "description": "a collection of ducks 🦆"}
-    request = build_request(ENDPOINT, "POST", "/v1/collections", data=data)
+    request = build_request(ENDPOINT, "POST", "/v1/db/reef/clct", data=data)
 
     assert request.method == "POST"
-    assert request.url == "http://localhost:3264/v1/collections"
+    assert request.url == "http://localhost:3264/v1/db/reef/clct"
     assert request.headers["Content-Type"] == "application/json"
     assert json.loads(request.content) == data
     assert request.headers["Content-Length"] == str(len(request.content))
@@ -92,9 +92,9 @@ def test_build_request_with_data():
 
 def test_build_request_with_params():
     request = build_request(
-        ENDPOINT, "GET", "/v1/collections/ducks/objects", params={"limit": "10"}
+        ENDPOINT, "GET", "/v1/db/reef/clct/ducks/obj", params={"limit": "10"}
     )
-    assert request.url == "http://localhost:3264/v1/collections/ducks/objects?limit=10"
+    assert request.url == "http://localhost:3264/v1/db/reef/clct/ducks/obj?limit=10"
 
 
 def test_build_request_with_request_id():

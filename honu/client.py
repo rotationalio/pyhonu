@@ -20,9 +20,10 @@ from collections.abc import Iterator
 import httpx
 
 from .api import StatusReply
-from .dsn import DSN, TLSMode, parse_dsn
+from .dsn import DSN, TLSMode, parse_dsn, check_database
 from .tls import configure_tls
 from .certs import PathLike, CertFiles
+from .names import canonical_name
 from .request import (
     STATUS_PATH,
     WAIT_FOR_READY_TIMEOUT,
@@ -39,6 +40,7 @@ from .transport import PreferTransport, AsyncPreferTransport
 from .exceptions import (
     APIError,
     NotReady,
+    NoDatabase,
     ClientClosed,
     RequestFailed,
     InvalidRequest,
@@ -49,7 +51,6 @@ __all__ = ["AsyncClient", "Client"]
 
 logger = logging.getLogger("honu")
 
-COLLECTIONS_PATH = "/v1/collections"
 DATABASES_PATH = "/v1/db"
 
 TRANSPORT_CONFLICT = (
@@ -69,6 +70,7 @@ class BaseClient:
     """
 
     dsn: DSN
+    database: str
     timeout: float | None
     ssl_context: ssl.SSLContext | None
 
@@ -84,7 +86,12 @@ class BaseClient:
         ssl_context: ssl.SSLContext | None = None,
         custom_transport: bool = False,
     ) -> None:
-        self.dsn = parse_dsn(dsn) if isinstance(dsn, str) else dsn
+        if isinstance(dsn, str):
+            self.dsn = parse_dsn(dsn)
+        else:
+            check_database(dsn.database)
+            self.dsn = dsn
+        self.database = canonical_name(self.dsn.database)
         self.timeout = request_timeout(self.dsn, timeout)
 
         arguments = CertFiles.from_arguments(
@@ -179,7 +186,8 @@ class BaseClient:
         """
         Returns a request for the metadata of every collection.
         """
-        return build_request(self.endpoint, "GET", COLLECTIONS_PATH, reply=Collection)
+        path = self._collections_path()
+        return build_request(self.endpoint, "GET", path, reply=Collection)
 
     def _create_collection_request(self, collection: Collection | str) -> httpx.Request:
         """
@@ -190,7 +198,7 @@ class BaseClient:
         return build_request(
             self.endpoint,
             "POST",
-            COLLECTIONS_PATH,
+            self._collections_path(),
             data=collection.to_json(),
             reply=Collection,
         )
@@ -199,7 +207,7 @@ class BaseClient:
         """
         Returns a request for the metadata of the collection with the ID or name.
         """
-        path = collection_path(collection_id)
+        path = self._collection_path(collection_id)
         return build_request(self.endpoint, "GET", path, reply=Collection)
 
     def _update_collection_request(self, collection: Collection) -> httpx.Request:
@@ -216,7 +224,7 @@ class BaseClient:
         return build_request(
             self.endpoint,
             "PUT",
-            collection_path(identifier),
+            self._collection_path(identifier),
             data=collection.to_json(),
             reply=Collection,
         )
@@ -228,9 +236,32 @@ class BaseClient:
         return build_request(
             self.endpoint,
             "DELETE",
-            collection_path(collection_id),
+            self._collection_path(collection_id),
             params={"operation": "drop"},
         )
+
+    def _collections_path(self) -> str:
+        """
+        Returns the path of the collections of the client's database, such as
+        /v1/db/reef/clct. Raises NoDatabase if the DSN of the client names no
+        database.
+        """
+        if not self.database:
+            raise NoDatabase()
+        return f"{database_path(self.database)}/clct"
+
+    def _collection_path(self, collection_id: str) -> str:
+        """
+        Returns the path of the collection with the ID or name in the client's
+        database, escaped, since a name may have characters such as é that must be
+        escaped in a path. Raises NoDatabase if the DSN of the client names no
+        database, and InvalidRequest if the ID or name is empty.
+        """
+        path = self._collections_path()
+        if not collection_id:
+            message = "the collection needs an ID or a name"
+            raise InvalidRequest(f"{InvalidRequest.default_message}: {message}")
+        return f"{path}/{quote(collection_id, safe='')}"
 
     def _retry_delay(
         self, error: Exception, delays: Iterator[float], deadline: float
@@ -666,11 +697,3 @@ def database_path(name: str) -> str:
             f"{InvalidRequest.default_message}: the database needs a name"
         )
     return f"{DATABASES_PATH}/{quote(name, safe='')}"
-
-
-def collection_path(collection_id: str) -> str:
-    """
-    Returns the path of the collection with the ID or name, escaped, since a name may
-    have characters such as é that must be escaped in a path.
-    """
-    return f"{COLLECTIONS_PATH}/{quote(collection_id, safe='')}"
