@@ -41,6 +41,7 @@ from .api import (
 )
 from .lani import Decoder, Encoder
 from .exceptions import InvalidReply
+from .lani.exceptions import LaniUnknownCode
 
 __all__ = [
     "AccessControl",
@@ -54,6 +55,7 @@ __all__ = [
     "FieldType",
     "Index",
     "IndexType",
+    "LaniEnum",
     "Metadata",
     "Publisher",
     "Scalar",
@@ -79,7 +81,33 @@ type JSONObject = dict[str, Any]
 ##########################################################################
 
 
-class CompressionAlgorithm(StrEnum):
+class LaniEnum(StrEnum):
+    """
+    An enumeration whose members are names in JSON and uint8 codes in lani. The code
+    of a member is its position in the enumeration, unless the enumeration lists its
+    codes in LANI_CODES.
+    """
+
+    @property
+    def code(self) -> int:
+        """
+        The uint8 code of the member in lani.
+        """
+        return lani_codes(type(self))[self]
+
+    @classmethod
+    def from_code(cls, code: int) -> Self:
+        """
+        Returns the member with a lani code. Raises LaniUnknownCode if no member has
+        the code.
+        """
+        for member, member_code in lani_codes(cls).items():
+            if member_code == code:
+                return cls(member)
+        raise LaniUnknownCode(f"{code} is not the lani code of a {cls.__name__}")
+
+
+class CompressionAlgorithm(LaniEnum):
     """
     How the documents of a collection are compressed.
     """
@@ -89,22 +117,48 @@ class CompressionAlgorithm(StrEnum):
     COMPRESS = "COMPRESS"
     DEFLATE = "DEFLATE"
     BROTLI = "BROTLI"
+    ZLIB = "ZLIB"
+    ZSTD = "ZSTD"
+    LZ4 = "LZ4"
+    SNAPPY = "SNAPPY"
+    XZ = "XZ"
 
 
-class EncryptionAlgorithm(StrEnum):
+class EncryptionAlgorithm(LaniEnum):
     """
-    How the documents of a collection are encrypted, sealed, or signed.
+    How the documents of a collection are sealed, encrypted, or signed. The lani code
+    gives the role: sealing algorithms are 1 to 100, encryption algorithms 101 to
+    200, and signature algorithms 201 to 255. PLAINTEXT (0) is no algorithm.
     """
 
     PLAINTEXT = "PLAINTEXT"
+    RSA_OAEP_SHA256 = "RSA_OAEP_SHA256"
+    RSA_OAEP_SHA512 = "RSA_OAEP_SHA512"
+    HPKE_X25519 = "HPKE_X25519"
+    HPKE_P256 = "HPKE_P256"
+    HPKE_P384 = "HPKE_P384"
+    HPKE_MLKEM768_X25519 = "HPKE_MLKEM768_X25519"
+    HPKE_MLKEM768_P256 = "HPKE_MLKEM768_P256"
+    HPKE_MLKEM1024_P384 = "HPKE_MLKEM1024_P384"
+    HPKE_MLKEM768 = "HPKE_MLKEM768"
+    HPKE_MLKEM1024 = "HPKE_MLKEM1024"
     AES256_GCM = "AES256_GCM"
     AES192_GCM = "AES192_GCM"
     AES128_GCM = "AES128_GCM"
+    CHACHA20_POLY1305 = "CHACHA20_POLY1305"
+    XCHACHA20_POLY1305 = "XCHACHA20_POLY1305"
     HMAC_SHA256 = "HMAC_SHA256"
-    RSA_OAEP_SHA512 = "RSA_OAEP_SHA512"
+    HMAC_SHA512 = "HMAC_SHA512"
+    ED25519 = "ED25519"
+    ECDSA_P256_SHA256 = "ECDSA_P256_SHA256"
+    ECDSA_P384_SHA384 = "ECDSA_P384_SHA384"
+    RSA_PSS_SHA256 = "RSA_PSS_SHA256"
+    ML_DSA_44 = "ML_DSA_44"
+    ML_DSA_65 = "ML_DSA_65"
+    ML_DSA_87 = "ML_DSA_87"
 
 
-class IndexType(StrEnum):
+class IndexType(LaniEnum):
     """
     How an index maps the values of a field to objects. Only UNIQUE and INDEX are
     supported by v1 replicas; the other types are reserved.
@@ -119,7 +173,7 @@ class IndexType(StrEnum):
     BLOOM = "BLOOM"
 
 
-class FieldType(StrEnum):
+class FieldType(LaniEnum):
     """
     The type that the values of an indexed field are compared as.
     """
@@ -135,6 +189,48 @@ class FieldType(StrEnum):
     TIME = "TIME"
     BOOL = "BOOL"
     VECTOR = "VECTOR"
+
+
+# The lani codes of the enumerations whose codes are not their positions (see the
+# enumerations of https://honudb.dev/architecture/lani/).
+LANI_CODES: dict[type[LaniEnum], dict[str, int]] = {
+    EncryptionAlgorithm: {
+        "PLAINTEXT": 0,
+        "RSA_OAEP_SHA256": 1,
+        "RSA_OAEP_SHA512": 2,
+        "HPKE_X25519": 3,
+        "HPKE_P256": 4,
+        "HPKE_P384": 5,
+        "HPKE_MLKEM768_X25519": 6,
+        "HPKE_MLKEM768_P256": 7,
+        "HPKE_MLKEM1024_P384": 8,
+        "HPKE_MLKEM768": 9,
+        "HPKE_MLKEM1024": 10,
+        "AES256_GCM": 101,
+        "AES192_GCM": 102,
+        "AES128_GCM": 103,
+        "CHACHA20_POLY1305": 104,
+        "XCHACHA20_POLY1305": 105,
+        "HMAC_SHA256": 201,
+        "HMAC_SHA512": 202,
+        "ED25519": 203,
+        "ECDSA_P256_SHA256": 204,
+        "ECDSA_P384_SHA384": 205,
+        "RSA_PSS_SHA256": 206,
+        "ML_DSA_44": 207,
+        "ML_DSA_65": 208,
+        "ML_DSA_87": 209,
+    },
+}
+
+
+def lani_codes(cls: type[LaniEnum]) -> dict[str, int]:
+    """
+    Returns the lani code of each member of an enumeration, by the member's value.
+    """
+    if cls in LANI_CODES:
+        return LANI_CODES[cls]
+    return {member.value: code for code, member in enumerate(cls)}
 
 
 ##########################################################################

@@ -20,6 +20,7 @@ from honu.metadata import (
     Scalar,
     Version,
     Database,
+    LaniEnum,
     Metadata,
     FieldType,
     IndexType,
@@ -33,6 +34,7 @@ from honu.metadata import (
     CompressionAlgorithm,
 )
 from honu.exceptions import InvalidReply
+from honu.lani.exceptions import LaniUnknownCode
 
 TESTDATA = Path(__file__).parent / "testdata"
 COLLECTIONS = TESTDATA / "collections"
@@ -862,3 +864,56 @@ def test_metadata_from_tombstone_headers():
     assert tombstone.object_id == OBJECT_ID
     assert tombstone.is_tombstone
     assert not tombstone.is_destroyed
+
+
+@pytest.mark.parametrize(
+    "member,code",
+    [
+        pytest.param(CompressionAlgorithm.NONE, 0, id="compression-none"),
+        pytest.param(CompressionAlgorithm.GZIP, 1, id="compression-gzip"),
+        pytest.param(CompressionAlgorithm.XZ, 9, id="compression-xz"),
+        pytest.param(EncryptionAlgorithm.PLAINTEXT, 0, id="encryption-plaintext"),
+        pytest.param(EncryptionAlgorithm.RSA_OAEP_SHA512, 2, id="sealing"),
+        pytest.param(EncryptionAlgorithm.HPKE_MLKEM1024, 10, id="sealing-last"),
+        pytest.param(EncryptionAlgorithm.AES256_GCM, 101, id="encryption"),
+        pytest.param(EncryptionAlgorithm.XCHACHA20_POLY1305, 105, id="encryption-last"),
+        pytest.param(EncryptionAlgorithm.HMAC_SHA256, 201, id="signature"),
+        pytest.param(EncryptionAlgorithm.ML_DSA_87, 209, id="signature-last"),
+        pytest.param(IndexType.UNKNOWN, 0, id="index-unknown"),
+        pytest.param(IndexType.FOREIGN_KEY, 3, id="index-foreign-key"),
+        pytest.param(IndexType.BLOOM, 6, id="index-bloom"),
+        pytest.param(FieldType.ULID, 3, id="field-ulid"),
+        pytest.param(FieldType.VECTOR, 10, id="field-vector"),
+    ],
+)
+def test_lani_enum_codes(member: LaniEnum, code: int):
+    assert member.code == code
+    assert type(member).from_code(code) is member
+
+
+@pytest.mark.parametrize(
+    "cls,code",
+    [
+        pytest.param(CompressionAlgorithm, 10, id="compression"),
+        pytest.param(EncryptionAlgorithm, 11, id="encryption-gap"),
+        pytest.param(EncryptionAlgorithm, 255, id="encryption-max"),
+        pytest.param(IndexType, 7, id="index"),
+        pytest.param(FieldType, 11, id="field"),
+    ],
+)
+def test_lani_enum_unknown_code(cls: type[LaniEnum], code: int):
+    with pytest.raises(LaniUnknownCode, match=f"{code} is not the lani code of a"):
+        cls.from_code(code)
+
+
+@pytest.mark.parametrize(
+    "cls",
+    [CompressionAlgorithm, EncryptionAlgorithm, IndexType, FieldType],
+)
+def test_lani_enum_codes_complete(cls: type[LaniEnum]):
+    """
+    Every member has a code that fits in a uint8, and no two members share one.
+    """
+    codes = [member.code for member in cls]
+    assert len(set(codes)) == len(codes)
+    assert all(0 <= code <= 255 for code in codes)

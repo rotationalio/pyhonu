@@ -19,6 +19,7 @@ __all__ = [
     "LaniOutOfRange",
     "LaniTrailingData",
     "LaniTruncated",
+    "LaniUnknownCode",
     "LaniUnrepresentableTime",
 ]
 
@@ -103,3 +104,12 @@ class LaniTrailingData(LaniError):
     """
 
     default_message = "lani data remains after the value was decoded"
+
+
+class LaniUnknownCode(LaniError):
+    """
+    A lani code, such as the uint8 code of an enumeration or the code of a region,
+    has no known value, or a value has no lani code.
+    """
+
+    default_message = "the value has no lani code"
