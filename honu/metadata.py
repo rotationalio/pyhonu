@@ -13,8 +13,8 @@ The Python types differ from Go's in three ways:
 
 - An unset ULID (the zero ULID, all zeros) and an unset time (Go's zero time) are
   None. Set ULIDs are strings of 26 characters.
-- Times are timezone-aware datetimes, which hold microseconds, so the nanoseconds of
-  a replica's times are cut off.
+- Times are honu.lani.Timestamps, which keep the nanoseconds of a replica's times;
+  convert one to a datetime with to_datetime().
 - Lists are tuples, so that the types can be frozen.
 
 When encoding, fields that are None, empty, zero, or false are left out, as Go leaves
@@ -39,9 +39,9 @@ from .api import (
     HEADER_CREATED,
     HEADER_OBJECT_ID,
 )
-from .lani import Decoder, Encoder
+from .lani import Decoder, Encoder, Timestamp
 from .exceptions import InvalidReply
-from .lani.exceptions import LaniUnknownCode
+from .lani.exceptions import LaniUnknownCode, LaniUnrepresentableTime
 
 __all__ = [
     "AccessControl",
@@ -306,7 +306,7 @@ class Version:
     parent: Scalar | None = None
     tombstone: bool = False
     destroyed: bool = False
-    created: datetime | None = None
+    created: Timestamp | None = None
 
     @classmethod
     def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
@@ -618,8 +618,8 @@ class Collection:
     compression: Compression | None = None
     flags: int = 0
     indexes: tuple[Index, ...] = ()
-    created: datetime | None = None
-    modified: datetime | None = None
+    created: Timestamp | None = None
+    modified: Timestamp | None = None
 
     def __str__(self) -> str:
         return self.name or self.id or ""
@@ -700,8 +700,8 @@ class Database:
     encryption: Encryption | None = None
     compression: Compression | None = None
     flags: int = 0
-    created: datetime | None = None
-    modified: datetime | None = None
+    created: Timestamp | None = None
+    modified: Timestamp | None = None
 
     def __str__(self) -> str:
         return self.name or self.id or ""
@@ -774,8 +774,8 @@ class Metadata:
     encryption: Encryption | None = None
     compression: Compression | None = None
     flags: int = 0
-    created: datetime | None = None
-    modified: datetime | None = None
+    created: Timestamp | None = None
+    modified: Timestamp | None = None
 
     @property
     def is_tombstone(self) -> bool:
@@ -938,16 +938,24 @@ class Reader:
             raise self.error(key, "must be a ULID of 26 characters")
         return value
 
-    def time(self, key: str) -> datetime | None:
+    def time(self, key: str) -> Timestamp | None:
         value = self.string(key)
         if not value or value.startswith(ZERO_TIME_PREFIX):
             return None
         try:
-            # fromisoformat cuts off the digits after microseconds.
+            return Timestamp.parse(value)
+        except LaniUnrepresentableTime:
+            pass
+
+        # Other ISO 8601 forms, such as a time without a zone, which is UTC, lose
+        # the digits after microseconds.
+        try:
             parsed = datetime.fromisoformat(value)
-        except ValueError as err:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=UTC)
+            return Timestamp.from_datetime(parsed)
+        except (ValueError, LaniUnrepresentableTime) as err:
             raise self.error(key, "must be an RFC 3339 time") from err
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
     def blob(self, key: str) -> bytes:
         value = self.string(key)
@@ -1010,7 +1018,7 @@ class HeaderReader:
             raise self.error(key, "must be a ULID of 26 characters")
         return value
 
-    def time(self, key: str) -> datetime | None:
+    def time(self, key: str) -> Timestamp | None:
         # An RFC 3339 time, read as Reader.time reads the times of JSON replies.
         value = self.string(key)
         try:
@@ -1018,7 +1026,7 @@ class HeaderReader:
         except InvalidReply as err:
             raise self.error(key, "must be an RFC 3339 time") from err
 
-    def http_date(self, key: str) -> datetime | None:
+    def http_date(self, key: str) -> Timestamp | None:
         value = self.string(key)
         if not value:
             return None
@@ -1026,7 +1034,9 @@ class HeaderReader:
             parsed = parsedate_to_datetime(value)
         except (TypeError, ValueError) as err:
             raise self.error(key, "must be an HTTP date") from err
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+        return Timestamp.from_datetime(
+            parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+        )
 
 
 def invalid(issue: str) -> InvalidReply:
@@ -1048,15 +1058,11 @@ def compact(**fields: object) -> JSONObject:
     }
 
 
-def encode_time(value: datetime | None) -> str | None:
+def encode_time(value: Timestamp | None) -> str | None:
     """
-    Returns a time in RFC 3339 format, treating a naive datetime as UTC.
+    Returns a time in RFC 3339 format in UTC, with its nanoseconds.
     """
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return value.isoformat().replace("+00:00", "Z")
+    return None if value is None else str(value)
 
 
 def encode_blob(value: bytes) -> str:

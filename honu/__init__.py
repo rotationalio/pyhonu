@@ -7,6 +7,7 @@ to store documents and vectors for AI/ML workloads.
 
 from .api import CountReply, StatusReply
 from .dsn import DSN, TLSMode, parse_dsn
+from .lani import Timestamp
 from .mime import detect_mime
 from .client import Client, AsyncClient
 from .objects import Object, ObjectState
@@ -139,6 +140,7 @@ __all__ = [
     "SchemaVersion",
     "ServiceUnavailable",
     "StatusReply",
+    "Timestamp",
     "TLSDisabled",
     "TLSMode",
     "TLSOptionsConflict",

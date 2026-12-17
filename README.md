@@ -128,11 +128,11 @@ scalar = unmarshal(data, Scalar)
 
 `marshal` returns a frame: the size of the encoding as a uvarint, followed by the encoding. To read frames from a stream as its chunks arrive, feed the chunks to a `honu.lani.FrameReader` and iterate over it for each complete frame. Data that cannot be encoded or decoded raises a subclass of `honu.LaniError`.
 
-Lani writes a time as int64 nanoseconds since the Unix epoch, which `honu.lani.Timestamp` holds; `None` is Go's zero time. A `Timestamp` keeps the nanoseconds that a `datetime` cannot:
+Lani writes a time as int64 nanoseconds since the Unix epoch, which `honu.Timestamp` holds; `None` is Go's zero time. The `created` and `modified` times of databases, collections, objects, and versions are `Timestamp`s too. A `Timestamp` keeps the nanoseconds that a `datetime` cannot:
 
 ```python
 from datetime import UTC, datetime
-from honu.lani import Timestamp
+from honu import Timestamp
 
 ts = Timestamp.parse("2025-09-16T12:00:00.123456789Z")
 print(ts)  # 2025-09-16T12:00:00.123456789Z

@@ -9,7 +9,6 @@ import json
 
 from typing import Any
 from pathlib import Path
-from datetime import UTC, datetime
 from collections.abc import Callable
 
 import httpx
@@ -18,6 +17,7 @@ import pytest
 from mocks import DSN as NO_DATABASE_DSN
 from mocks import Replies
 
+from honu.lani import Timestamp
 from honu.client import Client, AsyncClient
 from honu.objects import Object, ObjectState
 from honu.metadata import Scalar, Version, Metadata, SchemaVersion
@@ -454,8 +454,8 @@ def test_retrieve_object():
             mime="application/json",
             owner=OWNER,
             group=GROUP,
-            created=datetime(2026, 12, 17, 0, 17, 47, 837742, tzinfo=UTC),
-            modified=datetime(2026, 12, 17, 0, 17, 47, tzinfo=UTC),
+            created=Timestamp.parse("2026-12-17T00:17:47.837742876Z"),
+            modified=Timestamp.parse("2026-12-17T00:17:47Z"),
         ),
         data=RETRIEVED,
     )
@@ -878,8 +878,8 @@ def test_retrieve_deleted_object_tombstone():
         version=Version(Scalar(1, 3), tombstone=True),
         owner=OWNER,
         group=GROUP,
-        created=datetime(2026, 12, 17, 0, 17, 47, 837742, tzinfo=UTC),
-        modified=datetime(2026, 12, 17, 0, 17, 52, tzinfo=UTC),
+        created=Timestamp.parse("2026-12-17T00:17:47.837742876Z"),
+        modified=Timestamp.parse("2026-12-17T00:17:52Z"),
     )
 
 

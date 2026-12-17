@@ -9,11 +9,11 @@ import json
 
 from typing import Any
 from pathlib import Path
-from datetime import UTC, datetime, timezone, timedelta
 
 import httpx
 import pytest
 
+from honu.lani import Timestamp
 from honu.metadata import (
     Field,
     Index,
@@ -64,7 +64,7 @@ def test_collection_full():
             scalar=Scalar(1, 2),
             region="localhost",
             parent=Scalar(1, 1),
-            created=datetime(2026, 12, 14, 2, 49, 12, 864979, tzinfo=UTC),
+            created=Timestamp.parse("2026-12-14T02:49:12.864979583Z"),
         ),
         owner="01KCDH9B8XQ0A1N7V5JZQ2R3S4",
         group="01KCDH9B8XQ0A1N7V5JZQ2R3S5",
@@ -103,8 +103,8 @@ def test_collection_full():
                 id="6HQQ0840E0DKF4WF6PDEB5G3ZF",
             ),
         ),
-        created=datetime(2026, 12, 14, 2, 49, 12, 862587, tzinfo=UTC),
-        modified=datetime(2026, 12, 14, 2, 49, 12, 864979, tzinfo=UTC),
+        created=Timestamp.parse("2026-12-14T02:49:12.862587083Z"),
+        modified=Timestamp.parse("2026-12-14T02:49:12.864979583Z"),
     )
 
 
@@ -160,29 +160,29 @@ def test_encryption():
     [
         pytest.param(
             "2026-12-14T01:42:13.049077667Z",
-            datetime(2026, 12, 14, 1, 42, 13, 49077, tzinfo=UTC),
+            Timestamp.parse("2026-12-14T01:42:13.049077667Z"),
             id="nanoseconds",
         ),
         pytest.param(
             "2026-12-14T01:42:13Z",
-            datetime(2026, 12, 14, 1, 42, 13, tzinfo=UTC),
+            Timestamp.parse("2026-12-14T01:42:13Z"),
             id="seconds",
         ),
         pytest.param(
             "2026-12-14T03:42:13.5+02:00",
-            datetime(2026, 12, 14, 3, 42, 13, 500000, timezone(timedelta(hours=2))),
+            Timestamp.parse("2026-12-14T01:42:13.5Z"),
             id="offset",
         ),
         pytest.param(
             "2026-12-14T01:42:13",
-            datetime(2026, 12, 14, 1, 42, 13, tzinfo=UTC),
+            Timestamp.parse("2026-12-14T01:42:13Z"),
             id="naive-is-utc",
         ),
         pytest.param("0001-01-01T00:00:00Z", None, id="go-zero-time"),
         pytest.param("", None, id="empty"),
     ],
 )
-def test_times(value: str, expected: datetime | None):
+def test_times(value: str, expected: Timestamp | None):
     assert Collection.from_json({"created": value}).created == expected
 
 
@@ -289,7 +289,7 @@ def test_database_full():
             scalar=Scalar(9, 3),
             region="gcp-us-west-1a",
             parent=Scalar(9, 2),
-            created=datetime(2024, 11, 28, 21, 3, 51, tzinfo=UTC),
+            created=Timestamp.parse("2024-11-28T21:03:51Z"),
         ),
         owner="01JDYY8VJHHXJKVD5RF5W7MQ15",
         group="01JDYY94S6D3W15CYXQTSRPRNB",
@@ -306,8 +306,8 @@ def test_database_full():
         ),
         compression=Compression(algorithm=CompressionAlgorithm.NONE, level=1),
         flags=12,
-        created=datetime(2024, 11, 28, 21, 3, 51, tzinfo=UTC),
-        modified=datetime(2024, 11, 28, 21, 3, 51, tzinfo=UTC),
+        created=Timestamp.parse("2024-11-28T21:03:51Z"),
+        modified=Timestamp.parse("2024-11-28T21:03:51Z"),
     )
 
 
@@ -343,7 +343,7 @@ def test_metadata_full():
     """
     The object metadata fixture of the Go tests (pkg/metadata/testdata/metadata.json).
     """
-    created = datetime(2024, 11, 30, 10, 29, 59, tzinfo=UTC)
+    created = Timestamp.parse("2024-11-30T10:29:59Z")
     metadata = Metadata.from_json(load("full.json", OBJECTS))
     assert metadata == Metadata(
         object_id="01JDYY8VJHHXJKVD5RF5W7R8A3",
@@ -386,7 +386,7 @@ def test_metadata_created():
     """
     An object created with a schema, an owner, and a group by a v0.8.0 replica.
     """
-    created = datetime(2026, 12, 17, 0, 17, 47, 837742, tzinfo=UTC)
+    created = Timestamp.parse("2026-12-17T00:17:47.837742876Z")
     metadata = Metadata.from_json(load("created.json", OBJECTS))
     assert metadata == Metadata(
         object_id=OBJECT_ID,
@@ -424,7 +424,7 @@ def test_metadata_updated():
     """
     created = Metadata.from_json(load("created.json", OBJECTS))
     updated = Metadata.from_json(load("updated.json", OBJECTS))
-    modified = datetime(2026, 12, 17, 0, 17, 47, 863902, tzinfo=UTC)
+    modified = Timestamp.parse("2026-12-17T00:17:47.863902959Z")
     assert updated.version == Version(
         scalar=Scalar(1, 2),
         region="localhost",
@@ -485,6 +485,11 @@ def test_metadata_tombstone(version: Version | None, tombstone: bool, destroyed:
             {"created": "yesterday"},
             "collection.created must be an RFC 3339 time",
             id="time",
+        ),
+        pytest.param(
+            {"created": "2300-01-01T00:00:00Z"},
+            "collection.created must be an RFC 3339 time",
+            id="after-int64-nanoseconds",
         ),
         pytest.param({"acl": {}}, "collection.acl must be a list", id="list"),
         pytest.param(
@@ -611,18 +616,14 @@ def test_new_collection_to_json():
 
 def test_collection_round_trip():
     """
-    A collection decoded from a reply encodes back to the same JSON, except for the
-    unset ULIDs and null references that Go sends, and the nanoseconds of times.
+    A collection decoded from a reply encodes back to the same JSON, nanoseconds and
+    all, except for the unset ULIDs and null references that Go sends.
     """
     data = load("full.json")
     encoded = Collection.from_json(data).to_json()
 
     for index in data["indexes"]:
         del index["ref"], index["field"]["collection"]
-    for item in (data, data["version"]):
-        for key in ("created", "modified"):
-            if key in item:
-                item[key] = item[key][:26] + "Z"
     assert encoded == data
     assert Collection.from_json(encoded) == Collection.from_json(load("full.json"))
 
@@ -645,24 +646,28 @@ def test_encryption_to_json():
     "value,expected",
     [
         pytest.param(
-            datetime(2026, 12, 14, 1, 42, 13, 49077, tzinfo=UTC),
-            "2026-12-14T01:42:13.049077Z",
-            id="utc",
+            Timestamp.parse("2026-12-14T01:42:13.049077667Z"),
+            "2026-12-14T01:42:13.049077667Z",
+            id="nanoseconds",
         ),
         pytest.param(
-            datetime(2026, 12, 14, 1, 42, 13),
+            Timestamp.parse("2026-12-14T01:42:13Z"),
             "2026-12-14T01:42:13Z",
-            id="naive-is-utc",
+            id="seconds",
         ),
         pytest.param(
-            datetime(2026, 12, 14, 3, 42, 13, tzinfo=timezone(timedelta(hours=2))),
-            "2026-12-14T03:42:13+02:00",
-            id="offset",
+            Timestamp.parse("2026-12-14T01:42:13.5Z"),
+            "2026-12-14T01:42:13.5Z",
+            id="fraction",
         ),
     ],
 )
-def test_time_to_json(value: datetime, expected: str):
+def test_time_to_json(value: Timestamp, expected: str):
+    """
+    Times are written in RFC 3339 in UTC with their nanoseconds, as Go writes them.
+    """
     assert Collection(created=value).to_json() == {"created": expected}
+    assert Collection.from_json({"created": expected}).created == value
 
 
 def test_version_to_json():
@@ -737,11 +742,11 @@ def test_metadata_to_json_unset():
         "version": {
             "scalar": "1.1",
             "region": "localhost",
-            "created": "2026-12-17T00:17:47.851368Z",
+            "created": "2026-12-17T00:17:47.851368334Z",
         },
         "mime": "text/plain",
-        "created": "2026-12-17T00:17:47.851368Z",
-        "modified": "2026-12-17T00:17:47.851368Z",
+        "created": "2026-12-17T00:17:47.851368334Z",
+        "modified": "2026-12-17T00:17:47.851368334Z",
     }
 
 
@@ -771,8 +776,8 @@ def test_metadata_from_headers():
         mime="application/json",
         owner="01KCDH9B8XQ0A1N7V5JZQ2R3S4",
         group="01KCDH9B8XQ0A1N7V5JZQ2R3S5",
-        created=datetime(2026, 12, 17, 0, 17, 47, 837742, tzinfo=UTC),
-        modified=datetime(2026, 12, 17, 0, 17, 47, tzinfo=UTC),
+        created=Timestamp.parse("2026-12-17T00:17:47.837742876Z"),
+        modified=Timestamp.parse("2026-12-17T00:17:47Z"),
     )
 
 
@@ -844,7 +849,7 @@ def test_metadata_from_headers_naive_date():
     """
     headers = {**HEADERS, "Last-Modified": "Thu, 17 Dec 2026 00:17:47 -0000"}
     modified = Metadata.from_headers(headers).modified
-    assert modified == datetime(2026, 12, 17, 0, 17, 47, tzinfo=UTC)
+    assert modified == Timestamp.parse("2026-12-17T00:17:47Z")
 
 
 def test_metadata_from_tombstone_headers():
