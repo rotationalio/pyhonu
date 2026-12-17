@@ -496,13 +496,22 @@ def error_from_reply(
     the reply's details are ignored. Error replies in lani are not decoded yet, so
     they also get the standard text.
     """
-    cls = STATUS_ERRORS.get(status_code, APIError)
     message, details = None, ()
-
     media_type = reply_format(content_type)
     if content and media_type is not None:
         message, details = parse_reply(content, media_type)
+    return error_from_status(status_code, message, details)
 
+
+def error_from_status(
+    status_code: int, message: str | None, details: Iterable[ErrorDetail] = ()
+) -> APIError:
+    """
+    Returns the APIError subclass for the status code, or an APIError for any other
+    code, with the message and details. A missing or empty message is the standard
+    text for the status code, and then the details are left out.
+    """
+    cls = STATUS_ERRORS.get(status_code, APIError)
     if not message:
         return cls(status_code=status_code)
     return cls(message, status_code=status_code, details=details)

@@ -15,7 +15,7 @@ import logging
 from types import TracebackType
 from typing import Self
 from urllib.parse import quote
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Generator
 
 import httpx
 
@@ -27,6 +27,7 @@ from .api import (
     HEADER_OBJECT_ID,
     CountReply,
     StatusReply,
+    StreamStatus,
 )
 from .dsn import DSN, TLSMode, parse_dsn, check_database
 from .tls import configure_tls
@@ -36,18 +37,22 @@ from .certs import PathLike, CertFiles
 from .names import canonical_name
 from .objects import Object, ObjectState
 from .request import (
+    LANI,
     STATUS_PATH,
     WAIT_FOR_READY_TIMEOUT,
     backoff,
     read_list,
     read_reply,
     check_reply,
+    check_stream,
     build_request,
     decode_object,
     decode_status,
     request_timeout,
+    check_stream_status,
     decode_object_state,
 )
+from .streams import ObjectStreamReader
 from .metadata import Scalar, Database, Metadata, Collection, SchemaVersion
 from .transport import PreferTransport, AsyncPreferTransport
 from .exceptions import (
@@ -60,7 +65,7 @@ from .exceptions import (
     TLSOptionsConflict,
 )
 
-__all__ = ["AsyncClient", "Client"]
+__all__ = ["AsyncClient", "Client", "ObjectStream"]
 
 logger = logging.getLogger("honu")
 
@@ -353,6 +358,37 @@ class BaseClient:
         """
         path = f"{self._collection_path(collection_id)}/count"
         return build_request(self.endpoint, "GET", path, reply=CountReply)
+
+    def _list_objects_request(
+        self,
+        collection_id: str,
+        start: str | None,
+        tombstones: bool,
+        destroyed: bool,
+    ) -> httpx.Request:
+        """
+        Returns a request for the stream of the objects in the collection, from the
+        start object ID if one is given, with deleted objects if tombstones is true,
+        and with deleted and destroyed objects if destroyed is true.
+        """
+        params: dict[str, str] = {}
+        if start is not None:
+            params["start"] = check_object_id(start)
+        if tombstones:
+            params["tombstones"] = "true"
+        if destroyed:
+            params["destroyed"] = "true"
+        path = self._objects_path(collection_id)
+        return build_stream_request(self.endpoint, path, params)
+
+    def _list_versions_request(
+        self, collection_id: str, object_id: str
+    ) -> httpx.Request:
+        """
+        Returns a request for the stream of the versions of the object.
+        """
+        path = f"{self._object_path(collection_id, object_id)}/ver"
+        return build_stream_request(self.endpoint, path)
 
     def _collections_path(self) -> str:
         """
@@ -750,18 +786,80 @@ class Client(BaseClient):
         request = self._count_objects_request(collection_id)
         return read_reply(self._send(request), CountReply).count
 
-    def _send(self, request: httpx.Request) -> httpx.Response:
+    def list_objects(
+        self,
+        collection_id: str,
+        *,
+        start: str | None = None,
+        tombstones: bool = False,
+        destroyed: bool = False,
+    ) -> "ObjectStream":
+        """
+        Returns an iterator over the latest version of each object in the collection,
+        in order of object ID, which the replica streams without pagination::
+
+            for obj in client.list_objects("ducks"):
+                print(obj.metadata.object_id, obj.data)
+
+        Only live objects are listed, unless tombstones is true, which adds deleted
+        objects as their tombstones, or destroyed is true, which adds deleted and
+        destroyed objects. start begins the list at that object ID.
+
+        The request is sent when the iteration starts, and each object is returned as
+        it arrives. The iteration raises NotFound if there is no such collection, the
+        APIError of a replica that ends the stream early, and LaniTruncated if the
+        stream ends before its status frame, so a partial list is never mistaken for
+        a complete one. Stopping early, or closing the stream, closes the reply (see
+        ObjectStream). Raises NoDatabase and InvalidRequest without sending a request,
+        as the other object methods do, and InvalidRequest if start is not a ULID.
+        """
+        request = self._list_objects_request(
+            collection_id, start, tombstones, destroyed
+        )
+        return ObjectStream(self._open_stream, request)
+
+    def list_versions(self, collection_id: str, object_id: str) -> "ObjectStream":
+        """
+        Returns an iterator over every stored version of the object, from the newest
+        to the oldest, including tombstones; a destroyed object has only its destroy
+        marker. The iteration is the same as for list_objects, and raises NotFound if
+        the object was never stored.
+        """
+        request = self._list_versions_request(collection_id, object_id)
+        return ObjectStream(self._open_stream, request)
+
+    def _send(self, request: httpx.Request, stream: bool = False) -> httpx.Response:
         """
         Sends a request and reads its reply, raising RequestFailed (or RequestTimeout)
-        if httpx cannot, and ClientClosed if the client is closed.
+        if httpx cannot, and ClientClosed if the client is closed. If stream is true,
+        the body of the reply is not read, and the caller must close the reply.
         """
         if self.closed:
             raise ClientClosed()
 
         try:
-            return self._http.send(request)
+            return self._http.send(request, stream=stream)
         except httpx.TransportError as err:
             raise RequestFailed.from_error(err) from err
+
+    def _open_stream(self, request: httpx.Request) -> httpx.Response:
+        """
+        Sends a stream request and returns its reply once the replica has started the
+        stream, without reading the stream. Raises the errors of check_stream, after
+        closing the reply.
+        """
+        response = self._send(request, stream=True)
+        try:
+            if not response.is_success:
+                response.read()
+            check_stream(response)
+        except httpx.TransportError as err:
+            response.close()
+            raise RequestFailed.from_error(err) from err
+        except BaseException:
+            response.close()
+            raise
+        return response
 
     def close(self) -> None:
         """
@@ -1042,6 +1140,109 @@ class AsyncClient(BaseClient):
         traceback: TracebackType | None,
     ) -> None:
         await self.close()
+
+
+class ObjectStream:
+    """
+    An iterator over the objects of a stream, such as the reply to list_objects or
+    list_versions. The stream sends its request when the iteration starts, returns
+    each object as soon as it arrives, and closes the reply when the stream ends, on
+    an error, or when it is closed.
+
+    A for loop that stops early closes the stream when the stream is no longer used.
+    To close it at a set point, call close or use the stream as a context manager::
+
+        with client.list_objects("ducks") as objects:
+            first = next(objects)
+
+    Closing a stream before its end resets it, so that the replica stops sending it
+    and the connection can be reused. A stream cannot be iterated again.
+
+    The iteration raises the APIError of a reply that is not 2xx or of a status frame
+    that reports an error, UnexpectedContentType if the reply is not lani,
+    LaniTruncated if the stream ends before its status frame, LaniTrailingData if
+    data follows it, LaniUnknownCode for a frame of an unknown kind, and
+    RequestFailed if the connection fails.
+    """
+
+    def __init__(
+        self,
+        open_stream: Callable[[httpx.Request], httpx.Response],
+        request: httpx.Request,
+    ) -> None:
+        # The generator holds the reader but not the stream, so that a stream that is
+        # no longer used is freed, and its reply closed, as soon as it is dropped.
+        self._reader = ObjectStreamReader()
+        self._objects = read_stream(open_stream, request, self._reader)
+
+    @property
+    def status(self) -> StreamStatus | None:
+        """
+        The status frame of the stream, once it has been read, or None before.
+        """
+        return self._reader.status
+
+    def __iter__(self) -> Self:
+        return self
+
+    def __next__(self) -> Object:
+        return next(self._objects)
+
+    def close(self) -> None:
+        """
+        Closes the stream and its reply. Closing a stream twice, or before it has
+        started, does nothing.
+        """
+        self._objects.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+
+def read_stream(
+    open_stream: Callable[[httpx.Request], httpx.Response],
+    request: httpx.Request,
+    reader: ObjectStreamReader,
+) -> Generator[Object]:
+    """
+    Sends the request and returns the objects of its stream, read with the reader, as
+    they arrive. The reply is closed when the generator ends or is closed, including
+    when it is garbage collected.
+    """
+    response = open_stream(request)
+    try:
+        # With no chunk size, httpx yields each chunk as it arrives (an HTTP/2 DATA
+        # frame) instead of waiting to fill a fixed size, so each object is returned
+        # as soon as it is complete. The reader keeps a frame split across chunks.
+        for chunk in response.iter_bytes():
+            reader.feed(chunk)
+            yield from reader
+        status = reader.close()
+    except httpx.TransportError as err:
+        raise RequestFailed.from_error(err) from err
+    finally:
+        response.close()
+    check_stream_status(status)
+
+
+def build_stream_request(
+    endpoint: str, path: str, params: dict[str, str] | None = None
+) -> httpx.Request:
+    """
+    Returns a GET request for a stream, which accepts lani whatever the client's
+    format is, as in the Go client.
+    """
+    return build_request(
+        endpoint, "GET", path, params=params or None, headers={"Accept": LANI}
+    )
 
 
 def database_path(name: str) -> str:
