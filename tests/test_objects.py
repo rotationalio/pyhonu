@@ -42,6 +42,7 @@ GROUP = "01KCDH9B8XQ0A1N7V5JZQ2R3S5"
 JSON = "application/json"
 DOCUMENT = b'{"name": "Mallard"}'
 OBJECT_PATH = f"/v1/db/reef/clct/ducks/obj/{OBJECT_ID}"
+VERSION_PATH = f"{OBJECT_PATH}/ver/1.2"
 
 # The headers that send an object's ID, metadata, and expected version.
 OBJECT_HEADERS = (
@@ -338,6 +339,18 @@ OPERATIONS = [
         id="retrieve",
     ),
     pytest.param(
+        "retrieve_version",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        {},
+        retrieve_reply,
+        "GET",
+        VERSION_PATH,
+        b"",
+        None,
+        {},
+        id="retrieve-version",
+    ),
+    pytest.param(
         "retrieve_metadata",
         ("ducks", OBJECT_ID),
         {},
@@ -348,6 +361,30 @@ OPERATIONS = [
         None,
         {},
         id="retrieve-metadata",
+    ),
+    pytest.param(
+        "retrieve_version_metadata",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        {},
+        lambda: reply(200, "updated.json"),
+        "GET",
+        f"{VERSION_PATH}/meta",
+        b"",
+        None,
+        {},
+        id="retrieve-version-metadata",
+    ),
+    pytest.param(
+        "restore_version",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        {},
+        lambda: reply(200, "updated.json"),
+        "POST",
+        f"{OBJECT_PATH}/ver",
+        b'{"version":"1.2"}',
+        JSON,
+        {},
+        id="restore-version",
     ),
     pytest.param(
         "delete_object",
@@ -387,8 +424,9 @@ def check_request(
     assert request.method == method
     assert request.url.raw_path.decode() == path
     # A retrieve, the only GET of an object's path, accepts the document in any
-    # type, since the replica sends it as it was stored.
-    retrieve = method == "GET" and path.rsplit("/", 2)[-2] == "obj"
+    # type, since the replica sends it as it was stored. A version retrieve
+    # (.../ver/{ver}) is the same; a metadata reply (.../meta) is JSON.
+    retrieve = method == "GET" and "/obj/" in path and not path.endswith("/meta")
     accept = "*/*" if retrieve else JSON
     assert request.headers["Accept"] == accept
     assert request.content == content
@@ -494,6 +532,32 @@ async def test_async_retrieve_object():
     assert obj.metadata.object_id == OBJECT_ID
 
 
+def test_retrieve_version():
+    with mock_client(Replies([retrieve_reply()])) as client:
+        obj = client.retrieve_version("ducks", OBJECT_ID, Scalar(1, 2))
+    assert obj == Object(
+        metadata=Metadata(
+            object_id=OBJECT_ID,
+            version=Version(Scalar(1, 2)),
+            schema=SchemaVersion("duck", 1, 2, 3),
+            mime="application/json",
+            owner=OWNER,
+            group=GROUP,
+            created=Timestamp.parse("2026-12-17T00:17:47.837742876Z"),
+            modified=Timestamp.parse("2026-12-17T00:17:47Z"),
+        ),
+        data=RETRIEVED,
+    )
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_version():
+    async with mock_async_client(Replies([retrieve_reply()])) as client:
+        obj = await client.retrieve_version("ducks", OBJECT_ID, Scalar(1, 2))
+    assert obj.data == RETRIEVED
+    assert obj.metadata.object_id == OBJECT_ID
+
+
 def test_retrieve_object_invalid_headers():
     """
     A retrieve whose headers are not valid metadata raises InvalidReply.
@@ -514,6 +578,34 @@ def test_retrieve_metadata():
 async def test_async_retrieve_metadata():
     async with mock_async_client(Replies([reply(200, "updated.json")])) as client:
         metadata = await client.retrieve_metadata("ducks", OBJECT_ID)
+    assert metadata.collection_id == "5M22SJZQ5TS0P53BPPCJAJ2ER6"
+
+
+def test_retrieve_version_metadata():
+    with mock_client(Replies([reply(200, "updated.json")])) as client:
+        metadata = client.retrieve_version_metadata("ducks", OBJECT_ID, Scalar(1, 2))
+    assert metadata == Metadata.from_json(load("updated.json"))
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_version_metadata():
+    async with mock_async_client(Replies([reply(200, "updated.json")])) as client:
+        metadata = await client.retrieve_version_metadata(
+            "ducks", OBJECT_ID, Scalar(1, 2)
+        )
+    assert metadata.collection_id == "5M22SJZQ5TS0P53BPPCJAJ2ER6"
+
+
+def test_restore_version():
+    with mock_client(Replies([reply(200, "updated.json")])) as client:
+        metadata = client.restore_version("ducks", OBJECT_ID, Scalar(1, 2))
+    assert metadata == Metadata.from_json(load("updated.json"))
+
+
+@pytest.mark.anyio
+async def test_async_restore_version():
+    async with mock_async_client(Replies([reply(200, "updated.json")])) as client:
+        metadata = await client.restore_version("ducks", OBJECT_ID, Scalar(1, 2))
     assert metadata.collection_id == "5M22SJZQ5TS0P53BPPCJAJ2ER6"
 
 
@@ -653,6 +745,22 @@ ERRORS = [
         id="retrieve-deleted",
     ),
     pytest.param(
+        "retrieve_version",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        {},
+        error(404, "object not found"),
+        NotFound,
+        id="retrieve-version-not-found",
+    ),
+    pytest.param(
+        "retrieve_version",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        {},
+        error(410, "object has been deleted"),
+        Deleted,
+        id="retrieve-version-deleted",
+    ),
+    pytest.param(
         "retrieve_metadata",
         ("ducks", OBJECT_ID),
         {},
@@ -667,6 +775,38 @@ ERRORS = [
         error(410, "object has been deleted"),
         Deleted,
         id="metadata-deleted",
+    ),
+    pytest.param(
+        "retrieve_version_metadata",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        {},
+        error(404, "object not found"),
+        NotFound,
+        id="retrieve-version-metadata-not-found",
+    ),
+    pytest.param(
+        "retrieve_version_metadata",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        {},
+        error(410, "object has been deleted"),
+        Deleted,
+        id="retrieve-version-metadata-deleted",
+    ),
+    pytest.param(
+        "restore_version",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        {},
+        error(404, "object not found"),
+        NotFound,
+        id="restore-version-not-found",
+    ),
+    pytest.param(
+        "restore_version",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        {},
+        error(400, "cannot restore a tombstone"),
+        APIError,
+        id="restore-version-tombstone",
     ),
     pytest.param(
         "delete_object",
@@ -799,6 +939,45 @@ INVALID_IDS = [
             ("mallard", "must be a ULID", "not-ulid"),
         )
     ),
+    *(
+        pytest.param(
+            "retrieve_version",
+            ("ducks", object_id, Scalar(1, 2)),
+            {},
+            message,
+            id=f"retrieve_version-{case}",
+        )
+        for object_id, message, case in (
+            ("", "the object needs an ID", "empty"),
+            ("mallard", "must be a ULID", "not-ulid"),
+        )
+    ),
+    *(
+        pytest.param(
+            "retrieve_version_metadata",
+            ("ducks", object_id, Scalar(1, 2)),
+            {},
+            message,
+            id=f"retrieve_version_metadata-{case}",
+        )
+        for object_id, message, case in (
+            ("", "the object needs an ID", "empty"),
+            ("mallard", "must be a ULID", "not-ulid"),
+        )
+    ),
+    *(
+        pytest.param(
+            "restore_version",
+            ("ducks", object_id, Scalar(1, 2)),
+            {},
+            message,
+            id=f"restore_version-{case}",
+        )
+        for object_id, message, case in (
+            ("", "the object needs an ID", "empty"),
+            ("mallard", "must be a ULID", "not-ulid"),
+        )
+    ),
 ]
 
 
@@ -832,7 +1011,14 @@ METHODS = [
     pytest.param("count_objects", (), id="count"),
     pytest.param("object_exists", (OBJECT_ID,), id="exists"),
     pytest.param("retrieve_object", (OBJECT_ID,), id="retrieve"),
+    pytest.param("retrieve_version", (OBJECT_ID, Scalar(1, 2)), id="retrieve-version"),
     pytest.param("retrieve_metadata", (OBJECT_ID,), id="retrieve-metadata"),
+    pytest.param(
+        "retrieve_version_metadata",
+        (OBJECT_ID, Scalar(1, 2)),
+        id="retrieve-version-metadata",
+    ),
+    pytest.param("restore_version", (OBJECT_ID, Scalar(1, 2)), id="restore-version"),
     pytest.param("delete_object", (OBJECT_ID,), id="delete"),
     pytest.param("destroy_object", (OBJECT_ID,), id="destroy"),
 ]

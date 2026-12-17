@@ -142,6 +142,28 @@ async with client.list_objects("ducks") as objects:
         ...
 ```
 
+### Versions
+
+Every write to an object creates a new version. `retrieve_version` reads a specific version by its scalar (a `honu.Scalar` such as `Scalar(1, 2)`), and `retrieve_version_metadata` reads its metadata without its document. `restore_version` creates a new version with the document and metadata of an earlier one:
+
+```python
+from honu.metadata import Scalar
+
+with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
+    meta = client.create_object("ducks", b"v1")
+    client.update_object("ducks", meta.object_id, b"v2")
+
+    # Read the first version
+    obj = client.retrieve_version("ducks", meta.object_id, Scalar(1, 1))
+    assert obj.data == b"v1"
+
+    # Restore it as the latest version
+    restored = client.restore_version("ducks", meta.object_id, Scalar(1, 1))
+    assert client.retrieve_object("ducks", meta.object_id).data == b"v1"
+```
+
+`retrieve_version` raises `honu.NotFound` for a version that was never stored, and `honu.Deleted` for a deleted object. `restore_version` raises `honu.NotFound` for a missing version and `honu.Deleted` for a deleted object.
+
 ### Lani
 
 [Lani](https://honudb.dev/architecture/lani/) is the binary format that Honu stores metadata in. `honu.lani` encodes and decodes it. Lani has no field names: a type writes its fields in a fixed order with an `Encoder` and reads them back in the same order with a `Decoder`. A type that does this has an `encode_lani` method and a `decode_lani` class method, as `honu.Scalar` does:
