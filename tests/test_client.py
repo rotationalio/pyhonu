@@ -22,12 +22,16 @@ from mocks import (
 
 from honu.api import StatusReply
 from honu.dsn import TLSMode, parse_dsn
+from honu.lani import marshal
 from honu.client import Client
-from honu.request import user_agent
+from honu.request import DEFAULT_FORMAT, user_agent
 from honu.exceptions import (
+    JSON,
+    LANI,
     NotReady,
     InvalidDSN,
     ClientClosed,
+    InvalidFormat,
     RequestFailed,
     InvalidTimeout,
     ServiceUnavailable,
@@ -35,9 +39,14 @@ from honu.exceptions import (
 
 
 def mock_client(
-    handler: Replies, dsn: str = DSN, timeout: float | None = None
+    handler: Replies,
+    dsn: str = DSN,
+    timeout: float | None = None,
+    format: str = DEFAULT_FORMAT,
 ) -> Client:
-    return Client(dsn, timeout=timeout, transport=httpx.MockTransport(handler))
+    return Client(
+        dsn, timeout=timeout, format=format, transport=httpx.MockTransport(handler)
+    )
 
 
 ##########################################################################
@@ -161,9 +170,39 @@ def test_status():
     (request,) = handler.requests
     assert request.method == "GET"
     assert request.url == "http://localhost:3264/v1/status"
-    assert request.headers["Accept"] == "application/json"
+    assert request.headers["Accept"] == LANI
     assert request.headers["User-Agent"] == user_agent()
     assert len(request.headers["X-Request-ID"]) == 26
+
+
+def test_status_lani():
+    reply = StatusReply(**STATUS)
+    handler = Replies(
+        [httpx.Response(200, headers={"Content-Type": LANI}, content=marshal(reply))]
+    )
+    with mock_client(handler) as client:
+        assert client.status() == reply
+
+
+def test_format():
+    handler = Replies([httpx.Response(200, json=STATUS)])
+    with mock_client(handler, format=LANI) as client:
+        assert client.format == LANI
+        assert client.status() == StatusReply(**STATUS)
+    assert handler.requests[0].headers["Accept"] == LANI
+
+
+def test_format_json():
+    handler = Replies([httpx.Response(200, json=STATUS)])
+    with mock_client(handler, format="json") as client:
+        assert client.format == JSON
+        assert client.status() == StatusReply(**STATUS)
+    assert handler.requests[0].headers["Accept"] == JSON
+
+
+def test_invalid_format():
+    with pytest.raises(InvalidFormat, match="format must be lani or json"):
+        mock_client(Replies([]), format="msgpack")
 
 
 def test_status_maintenance():

@@ -6,14 +6,14 @@ pkg/client/client.go and negotiate.go of rotationalio/honu).
 Content negotiation follows the Go client: each request body is sent in the client's
 format if the value can be encoded in it, and each reply is accepted in the client's
 format if its type can be decoded from it, with JSON as the fallback that every value
-supports. JSON is the only format for now; encode_format and decode_format are the
-hook that lets lani be switched on for each type later.
+supports. The format argument chooses lani (the default) or JSON (see
+DEFAULT_FORMAT).
 """
 
 import json
 import random
 
-from typing import Any, Self
+from typing import Any, Self, cast
 from dataclasses import dataclass
 from collections.abc import Mapping, Callable, Iterator
 
@@ -21,6 +21,9 @@ import httpx
 
 from .api import Decodable, StatusReply, StreamStatus
 from .dsn import DSN, quoted
+from .lani import Decodable as LaniDecodable
+from .lani import Encodable as LaniEncodable
+from .lani import FrameReader, decode, marshal, unmarshal
 from .ulid import new_ulid
 from .objects import Object, ObjectState
 from .metadata import Metadata
@@ -29,6 +32,7 @@ from .exceptions import (
     LANI,
     Deleted,
     InvalidReply,
+    InvalidFormat,
     InvalidRequest,
     InvalidTimeout,
     UnexpectedContentType,
@@ -37,6 +41,8 @@ from .exceptions import (
 )
 
 __all__ = [
+    "DEFAULT_FORMAT",
+    "FORMAT_NAMES",
     "backoff",
     "build_request",
     "check_reply",
@@ -48,6 +54,7 @@ __all__ = [
     "decode_reply",
     "decode_status",
     "encode_format",
+    "parse_format",
     "read_list",
     "read_reply",
     "request_timeout",
@@ -73,6 +80,18 @@ WAIT_FOR_READY_TIMEOUT = 300.0
 
 # The path of the status endpoint.
 STATUS_PATH = "/v1/status"
+
+# The format that the client sends and accepts unless the format argument chooses
+# another: lani, which every API type supports, with JSON as the fallback.
+DEFAULT_FORMAT = LANI
+
+# The formats that the client can send and receive, by name and by media type.
+FORMAT_NAMES = {
+    "lani": LANI,
+    "json": JSON,
+    LANI: LANI,
+    JSON: JSON,
+}
 
 
 def user_agent() -> str:
@@ -100,19 +119,40 @@ def request_timeout(dsn: DSN, timeout: float | None) -> float | None:
     return timeout or None
 
 
-def encode_format(data: object) -> str:
+def parse_format(value: str) -> str:
     """
-    Returns the media type to send a value in: JSON, which every value supports.
+    Returns the media type of a format: "lani" or "json", or the media type itself,
+    ignoring case and surrounding spaces. Raises InvalidFormat for any other value.
     """
+    key = value.strip().lower()
+    try:
+        return FORMAT_NAMES[key]
+    except KeyError:
+        raise InvalidFormat(
+            f"{InvalidFormat.default_message}: {quoted(value)}"
+        ) from None
+
+
+def encode_format(data: object, format: str = DEFAULT_FORMAT) -> str:
+    """
+    Returns the media type to send a value in: the client's format if the value can be
+    encoded in it, and JSON otherwise, which every value supports.
+    """
+    if format == LANI and hasattr(data, "encode_lani"):
+        return LANI
     return JSON
 
 
-def decode_format(reply: type[Decodable] | None) -> str:
+def decode_format(reply: type | None, format: str = DEFAULT_FORMAT) -> str:
     """
-    Returns the media type to accept a reply in: JSON, which every reply supports. A
-    request without a reply (None) accepts the client's format, so that an error reply
-    is sent in it.
+    Returns the media type to accept a reply in: the client's format if the reply type
+    can be decoded from it, and JSON otherwise. A request without a reply (None)
+    accepts the client's format, so that an error reply is sent in it.
     """
+    if reply is None:
+        return format
+    if format == LANI and hasattr(reply, "decode_lani"):
+        return LANI
     return JSON
 
 
@@ -128,6 +168,7 @@ def build_request(
     headers: Mapping[str, str] | None = None,
     reply: type[Decodable] | None = None,
     request_id: str | None = None,
+    format: str = DEFAULT_FORMAT,
 ) -> httpx.Request:
     """
     Returns a request to the path at the endpoint, with the headers of the Go client:
@@ -146,7 +187,7 @@ def build_request(
 
     request_headers = {
         "User-Agent": user_agent(),
-        "Accept": decode_format(reply),
+        "Accept": decode_format(reply, format),
         "Accept-Language": ACCEPT_LANGUAGE,
         REQUEST_ID_HEADER: request_id or new_ulid(),
         **(headers or {}),
@@ -154,7 +195,7 @@ def build_request(
 
     content = None
     if data is not None:
-        content_type = encode_format(data)
+        content_type = encode_format(data, format)
         content = encode(content_type, data)
         request_headers["Content-Type"] = content_type
     elif document is not None:
@@ -170,8 +211,13 @@ def build_request(
 
 def encode(media_type: str, data: object) -> bytes:
     """
-    Encodes a value as the body of a request in the media type.
+    Encodes a value as the body of a request in the media type: a lani frame, or JSON,
+    using the value's to_json if it has one.
     """
+    if media_type == LANI:
+        return marshal(cast(LaniEncodable, data))
+    if hasattr(data, "to_json"):
+        data = cast(Any, data).to_json()
     return json.dumps(data, separators=(",", ":")).encode("utf-8")
 
 
@@ -239,7 +285,21 @@ def decode_reply[D: Decodable](response: httpx.Response, reply: type[D]) -> D:
     cannot be decoded from, and InvalidReply if the body cannot be decoded.
     """
     content_type = response.headers.get("Content-Type", "")
-    if media_type(content_type) != JSON:
+    format = media_type(content_type)
+    if format == LANI:
+        if not hasattr(reply, "decode_lani"):
+            raise UnexpectedContentType(
+                f"{UnexpectedContentType.default_message}: {quoted(content_type)}"
+            )
+        try:
+            return cast(
+                D, unmarshal(response.content, cast(type[LaniDecodable], reply))
+            )
+        except ValueError as err:
+            # Every lani decoding error is a LaniError, which is a ValueError.
+            raise InvalidReply(f"{InvalidReply.default_message}: {err}") from err
+
+    if format != JSON:
         raise UnexpectedContentType(
             f"{UnexpectedContentType.default_message}: {quoted(content_type)}"
         )
@@ -265,10 +325,42 @@ def read_list[D: Decodable](response: httpx.Response, item: type[D]) -> list[D]:
     """
     Returns a list reply, such as the list of collections, decoded into a list of the
     item type, after raising the APIError of a reply whose status code is not 2xx. As
-    in the Go client, a list is a JSON array. Raises InvalidReply if it is not.
+    in the Go client, a list is a JSON array in JSON and a sequence of frames in lani,
+    one per item. Raises UnexpectedContentType if the reply is in another format, and
+    InvalidReply if the body cannot be decoded.
     """
     check_reply(response)
+    content_type = response.headers.get("Content-Type", "")
+    format = media_type(content_type)
+    if format == LANI:
+        if not hasattr(item, "decode_lani"):
+            raise UnexpectedContentType(
+                f"{UnexpectedContentType.default_message}: {quoted(content_type)}"
+            )
+        return decode_lani_list(response.content, item)
+    if format != JSON:
+        raise UnexpectedContentType(
+            f"{UnexpectedContentType.default_message}: {quoted(content_type)}"
+        )
     return decode_reply(response, ListReply).decode(item)
+
+
+def decode_lani_list[D: Decodable](content: bytes, item: type[D]) -> list[D]:
+    """
+    Returns the items of a lani list reply: a frame for each item, read until the end
+    of the body. An empty body is an empty list. Raises InvalidReply if the body ends
+    inside a frame or an item cannot be decoded.
+    """
+    reader = FrameReader()
+    reader.feed(content)
+    kind = cast(type[LaniDecodable], item)
+    try:
+        items = [decode(frame, kind) for frame in reader]
+        reader.close()
+    except ValueError as err:
+        # Every lani decoding error is a LaniError, which is a ValueError.
+        raise InvalidReply(f"{InvalidReply.default_message}: {err}") from err
+    return cast(list[D], items)
 
 
 @dataclass(frozen=True)

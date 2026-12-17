@@ -17,9 +17,14 @@ from mocks import Replies
 
 from honu.dsn import DSN as DSNType
 from honu.dsn import TLSMode, parse_dsn
+from honu.lani import marshal, unmarshal
 from honu.client import Client, AsyncClient
+from honu.request import DEFAULT_FORMAT
+from honu.streams import encode_collection_list
 from honu.metadata import Scalar, Collection
 from honu.exceptions import (
+    JSON,
+    LANI,
     APIError,
     NotFound,
     InvalidDSN,
@@ -45,12 +50,16 @@ def reply(status: int = 200, name: str | None = "full.json") -> httpx.Response:
     return httpx.Response(status, json=load(name))
 
 
-def mock_client(handler: Replies, dsn: str = DSN) -> Client:
-    return Client(dsn, transport=httpx.MockTransport(handler))
+def mock_client(
+    handler: Replies, dsn: str = DSN, format: str = DEFAULT_FORMAT
+) -> Client:
+    return Client(dsn, format=format, transport=httpx.MockTransport(handler))
 
 
-def mock_async_client(handler: Replies, dsn: str = DSN) -> AsyncClient:
-    return AsyncClient(dsn, transport=httpx.MockTransport(handler))
+def mock_async_client(
+    handler: Replies, dsn: str = DSN, format: str = DEFAULT_FORMAT
+) -> AsyncClient:
+    return AsyncClient(dsn, format=format, transport=httpx.MockTransport(handler))
 
 
 # Each collection method: its name and arguments, the reply it gets, and the method,
@@ -169,13 +178,13 @@ def check_request(
 ):
     assert request.method == method
     assert request.url.raw_path.decode() == path + (f"?{query}" if query else "")
-    assert request.headers["Accept"] == "application/json"
+    assert request.headers["Accept"] == LANI
     if body is None:
         assert request.content == b""
         assert "Content-Type" not in request.headers
     else:
-        assert request.headers["Content-Type"] == "application/json"
-        assert json.loads(request.content) == body
+        assert request.headers["Content-Type"] == LANI
+        assert unmarshal(request.content, Collection) == Collection.from_json(body)
 
 
 @pytest.mark.parametrize("name,args,factory,method,path,query,body", OPERATIONS)
@@ -233,6 +242,45 @@ async def test_async_list_collections():
 def test_list_collections_empty():
     with mock_client(Replies([httpx.Response(200, json=[])])) as client:
         assert client.list_collections() == []
+
+
+def test_create_collection_json_format():
+    handler = Replies([reply(201)])
+    with mock_client(handler, format=JSON) as client:
+        client.create_collection(Collection("ducks", permissions=6))
+
+    request = handler.requests[0]
+    assert request.headers["Accept"] == JSON
+    assert request.headers["Content-Type"] == JSON
+    assert json.loads(request.content) == {"name": "ducks", "permissions": 6}
+
+
+def test_list_collections_lani():
+    collections = [Collection.from_json(item) for item in load("list.json")]
+    handler = Replies(
+        [
+            httpx.Response(
+                200,
+                headers={"Content-Type": LANI},
+                content=encode_collection_list(collections),
+            )
+        ]
+    )
+    with mock_client(handler) as client:
+        assert client.list_collections() == collections
+
+
+def test_retrieve_collection_lani():
+    collection = Collection.from_json(load("full.json"))
+    handler = Replies(
+        [
+            httpx.Response(
+                200, headers={"Content-Type": LANI}, content=marshal(collection)
+            )
+        ]
+    )
+    with mock_client(handler) as client:
+        assert client.retrieve_collection("ducks") == collection
 
 
 def test_list_collections_not_a_list():

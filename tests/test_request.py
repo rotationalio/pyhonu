@@ -13,24 +13,33 @@ import pytest
 import honu
 
 from honu.api import StatusReply
+from honu.lani import marshal, unmarshal
 from honu.ulid import new_ulid
 from honu.objects import ObjectState
 from honu.request import (
+    ListReply,
     backoff,
+    read_list,
     user_agent,
     check_reply,
     decode_reply,
+    parse_format,
     build_request,
     decode_format,
     decode_object,
     encode_format,
     decode_object_state,
 )
+from honu.streams import encode_collection_list
+from honu.metadata import Collection
 from honu.exceptions import (
+    JSON,
+    LANI,
     Deleted,
     APIError,
     NotFound,
     InvalidReply,
+    InvalidFormat,
     InvalidRequest,
     ServiceUnavailable,
     UnexpectedContentType,
@@ -44,26 +53,61 @@ def test_user_agent():
 
 
 @pytest.mark.parametrize(
-    "value",
+    "value,expected",
     [
-        pytest.param({"name": "ducks"}, id="object"),
-        pytest.param(None, id="none"),
-        pytest.param(StatusReply(status="ok"), id="reply"),
+        pytest.param("lani", LANI, id="lani"),
+        pytest.param("LANI", LANI, id="lani-case"),
+        pytest.param(" json ", JSON, id="json"),
+        pytest.param(LANI, LANI, id="lani-media-type"),
+        pytest.param(JSON, JSON, id="json-media-type"),
     ],
 )
-def test_encode_format(value: object):
-    assert encode_format(value) == "application/json"
+def test_parse_format(value: str, expected: str):
+    assert parse_format(value) == expected
+
+
+@pytest.mark.parametrize("value", ["msgpack", "", "application/msgpack"])
+def test_parse_format_invalid(value: str):
+    with pytest.raises(InvalidFormat, match="format must be lani or json"):
+        parse_format(value)
 
 
 @pytest.mark.parametrize(
-    "reply",
+    "format,value,expected",
     [
-        pytest.param(StatusReply, id="reply"),
-        pytest.param(None, id="none"),
+        pytest.param(JSON, {"name": "ducks"}, JSON, id="json-object"),
+        pytest.param(JSON, StatusReply(status="ok"), JSON, id="json-reply"),
+        pytest.param(LANI, {"name": "ducks"}, JSON, id="lani-object"),
+        pytest.param(LANI, StatusReply(status="ok"), LANI, id="lani-reply"),
+        pytest.param(LANI, None, JSON, id="lani-none"),
     ],
 )
-def test_decode_format(reply: type[StatusReply] | None):
-    assert decode_format(reply) == "application/json"
+def test_encode_format(format: str, value: object, expected: str):
+    assert encode_format(value, format) == expected
+
+
+@pytest.mark.parametrize(
+    "format,reply,expected",
+    [
+        pytest.param(JSON, StatusReply, JSON, id="json-reply"),
+        pytest.param(JSON, None, JSON, id="json-none"),
+        pytest.param(LANI, StatusReply, LANI, id="lani-reply"),
+        pytest.param(LANI, None, LANI, id="lani-none"),
+    ],
+)
+def test_decode_format(format: str, reply: type[StatusReply] | None, expected: str):
+    assert decode_format(reply, format) == expected
+
+
+def test_decode_format_not_lani():
+    """
+    A reply type that cannot be decoded from lani is accepted as JSON.
+    """
+
+    class Plain:
+        pass
+
+    assert decode_format(Plain, LANI) == JSON
 
 
 def test_build_request():
@@ -72,7 +116,7 @@ def test_build_request():
     assert request.method == "GET"
     assert request.url == "http://localhost:3264/v1/status"
     assert request.headers["User-Agent"] == user_agent()
-    assert request.headers["Accept"] == "application/json"
+    assert request.headers["Accept"] == LANI
     assert request.headers["Accept-Language"] == "en-US,en"
     assert "Content-Type" not in request.headers
     assert request.content == b""
@@ -93,6 +137,36 @@ def test_build_request_with_data():
     assert request.headers["Content-Type"] == "application/json"
     assert json.loads(request.content) == data
     assert request.headers["Content-Length"] == str(len(request.content))
+
+
+def test_build_request_lani():
+    request = build_request(
+        ENDPOINT, "GET", "/v1/status", reply=StatusReply, format=LANI
+    )
+    assert request.headers["Accept"] == LANI
+
+
+def test_build_request_with_lani_data():
+    collection = Collection(name="ducks", permissions=6)
+    request = build_request(
+        ENDPOINT, "POST", "/v1/db/reef/clct", data=collection, format=LANI
+    )
+
+    assert request.headers["Content-Type"] == LANI
+    assert unmarshal(request.content, Collection) == collection
+
+
+def test_build_request_with_json_data_object():
+    """
+    A value that has to_json is sent as JSON when the format is JSON.
+    """
+    collection = Collection(name="ducks", permissions=6)
+    request = build_request(
+        ENDPOINT, "POST", "/v1/db/reef/clct", data=collection, format=JSON
+    )
+
+    assert request.headers["Content-Type"] == JSON
+    assert json.loads(request.content) == collection.to_json()
 
 
 @pytest.mark.parametrize(
@@ -136,7 +210,7 @@ def test_build_request_with_headers():
     )
     assert request.headers["If-Match"] == '"1.2"'
     assert request.headers["Honu-Owner"] == "me"
-    assert request.headers["Accept"] == "application/json"
+    assert request.headers["Accept"] == LANI
 
 
 def test_build_request_with_params():
@@ -234,7 +308,6 @@ def test_decode_reply(headers: dict[str, str]):
     "content_type",
     [
         pytest.param("application/msgpack", id="msgpack"),
-        pytest.param("application/honu+lani", id="lani"),
         pytest.param("text/plain; charset=utf-8", id="text"),
     ],
 )
@@ -266,6 +339,79 @@ def test_decode_reply_invalid_reply():
     response = httpx.Response(200, json={"uptime": "1s"})
     with pytest.raises(InvalidReply, match="status must be a string"):
         decode_reply(response, StatusReply)
+
+
+def test_decode_reply_lani():
+    reply = StatusReply(status="ok", uptime="1s", version="0.6.0")
+    response = httpx.Response(
+        200, headers={"Content-Type": LANI}, content=marshal(reply)
+    )
+    assert decode_reply(response, StatusReply) == reply
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"", id="empty"),
+        pytest.param(b"\x05\x00", id="truncated"),
+        pytest.param(b"\x00", id="empty-frame"),
+    ],
+)
+def test_decode_reply_invalid_lani(content: bytes):
+    response = httpx.Response(200, headers={"Content-Type": LANI}, content=content)
+    with pytest.raises(InvalidReply):
+        decode_reply(response, StatusReply)
+
+
+def test_read_list_json():
+    response = httpx.Response(200, json=[{"name": "ducks"}])
+    assert read_list(response, Collection) == [Collection(name="ducks")]
+
+
+def test_read_list_lani():
+    collections = [Collection(name="ducks"), Collection(name="geese")]
+    response = httpx.Response(
+        200,
+        headers={"Content-Type": LANI},
+        content=encode_collection_list(collections),
+    )
+    assert read_list(response, Collection) == collections
+
+
+def test_read_list_lani_empty():
+    response = httpx.Response(200, headers={"Content-Type": LANI}, content=b"")
+    assert read_list(response, Collection) == []
+
+
+def test_read_list_lani_truncated():
+    content = encode_collection_list([Collection(name="ducks")])[:-1]
+    response = httpx.Response(200, headers={"Content-Type": LANI}, content=content)
+    with pytest.raises(InvalidReply):
+        read_list(response, Collection)
+
+
+def test_decode_reply_lani_not_decodable():
+    """
+    A reply type that cannot be decoded from lani is not read as lani, even if the
+    replica sends it.
+    """
+    response = httpx.Response(200, headers={"Content-Type": LANI}, content=b"\x00")
+    with pytest.raises(UnexpectedContentType):
+        decode_reply(response, ListReply)
+
+
+def test_read_list_lani_not_decodable():
+    response = httpx.Response(200, headers={"Content-Type": LANI}, content=b"")
+    with pytest.raises(UnexpectedContentType):
+        read_list(response, ListReply)
+
+
+def test_read_list_unexpected_content_type():
+    response = httpx.Response(
+        200, headers={"Content-Type": "text/plain"}, content=b"ducks"
+    )
+    with pytest.raises(UnexpectedContentType):
+        read_list(response, Collection)
 
 
 @pytest.mark.parametrize(

@@ -20,7 +20,7 @@ import os
 
 from pathlib import Path
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import replace, dataclass
 from collections.abc import Iterator, AsyncIterator
 
 import pytest
@@ -28,7 +28,7 @@ import pytest
 from mocks import INTEGRATION_ENV, integration_enabled
 
 from honu.client import Client, AsyncClient
-from honu.exceptions import AlreadyExists
+from honu.exceptions import JSON, LANI, AlreadyExists
 
 ROOT = Path(__file__).parents[2]
 HOST = os.environ.get("HONU_TEST_HOST", "localhost")
@@ -58,6 +58,7 @@ class Replica:
     tlsmode: str
     tls_ca_cert: str | None = None
     tls_chain: str | None = None
+    format: str = LANI
 
     def dsn(
         self, tlsmode: str | None = None, database: str = DATABASE, **options: str
@@ -81,6 +82,7 @@ class Replica:
         return Client(
             self.dsn(database=database),
             timeout=TIMEOUT,
+            format=self.format,
             tls_ca_cert=self.tls_ca_cert,
             tls_chain=self.tls_chain,
         )
@@ -93,6 +95,7 @@ class Replica:
         return AsyncClient(
             self.dsn(database=database),
             timeout=TIMEOUT,
+            format=self.format,
             tls_ca_cert=self.tls_ca_cert,
             tls_chain=self.tls_chain,
         )
@@ -139,12 +142,24 @@ def database(replicas_ready: None) -> None:
             client.create_database(DATABASE)
 
 
-@pytest.fixture(params=REPLICAS, ids=[replica.name for replica in REPLICAS])
+# The formats that the integration tests run in, with the names of their test IDs.
+FORMATS = [(LANI, "lani"), (JSON, "json")]
+
+
+@pytest.fixture(
+    params=[
+        pytest.param((replica, format), id=f"{replica.name}-{name}")
+        for replica in REPLICAS
+        for format, name in FORMATS
+    ]
+)
 def replica(request: pytest.FixtureRequest) -> Replica:
     """
-    Each test replica in turn: cleartext, TLS, and mutual TLS.
+    Each test replica in turn (cleartext, TLS, and mutual TLS), in each format
+    (lani and JSON).
     """
-    return request.param
+    replica, format = request.param
+    return replace(replica, format=format)
 
 
 @pytest.fixture
