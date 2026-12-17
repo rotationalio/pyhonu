@@ -62,6 +62,17 @@ from .exceptions import (
     MutualTLSCertificate,
     UnexpectedContentType,
 )
+from .lani.exceptions import (
+    LaniError,
+    LaniTruncated,
+    LaniOutOfRange,
+    LaniInvalidULID,
+    LaniTrailingData,
+    LaniInvalidString,
+    LaniInvalidVarint,
+    LaniInvalidBoolean,
+    LaniUnrepresentableTime,
+)
 
 # The package version; keep it in step with the version in pyproject.toml.
 __version__ = "0.1.0"
@@ -100,6 +111,15 @@ __all__ = [
     "InvalidRequest",
     "InvalidTimeout",
     "InvalidTLSMode",
+    "LaniError",
+    "LaniInvalidBoolean",
+    "LaniInvalidString",
+    "LaniInvalidULID",
+    "LaniInvalidVarint",
+    "LaniOutOfRange",
+    "LaniTrailingData",
+    "LaniTruncated",
+    "LaniUnrepresentableTime",
     "Metadata",
     "MutualTLSCertificate",
     "NameCharacter",

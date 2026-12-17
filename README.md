@@ -114,6 +114,34 @@ Object IDs are ULIDs, such as `01KCDH9B8XQ0A1N7V5JZQ2R3T0`, and the client raise
 
 `retrieve_object` reads the metadata from the reply's headers, which do not include all of it, such as the collection ID. Use `retrieve_metadata` for all of it. To check an object without reading it, `object_exists` returns `honu.ObjectState.LIVE`, `DELETED`, or `NOT_FOUND`.
 
+### Lani
+
+[Lani](https://honudb.dev/architecture/lani/) is the binary format that Honu stores metadata in. `honu.lani` encodes and decodes it. Lani has no field names: a type writes its fields in a fixed order with an `Encoder` and reads them back in the same order with a `Decoder`. A type that does this has an `encode_lani` method and a `decode_lani` class method, as `honu.Scalar` does:
+
+```python
+from honu import Scalar
+from honu.lani import marshal, unmarshal
+
+data = marshal(Scalar(8, 12))  # b"\x02\x08\x0c": the size 2, then the PID and VID
+scalar = unmarshal(data, Scalar)
+```
+
+`marshal` returns a frame: the size of the encoding as a uvarint, followed by the encoding. To read frames from a stream as its chunks arrive, feed the chunks to a `honu.lani.FrameReader` and iterate over it for each complete frame. Data that cannot be encoded or decoded raises a subclass of `honu.LaniError`.
+
+Lani writes a time as int64 nanoseconds since the Unix epoch, which `honu.lani.Timestamp` holds; `None` is Go's zero time. A `Timestamp` keeps the nanoseconds that a `datetime` cannot:
+
+```python
+from datetime import UTC, datetime
+from honu.lani import Timestamp
+
+ts = Timestamp.parse("2025-09-16T12:00:00.123456789Z")
+print(ts)  # 2025-09-16T12:00:00.123456789Z
+ts.to_datetime()  # datetime(2025, 9, 16, 12, 0, 0, 123456, tzinfo=UTC)
+Timestamp.from_datetime(datetime.now(UTC))
+```
+
+`Encoder.encode_time` also takes a `datetime` with a time zone or an `int` of nanoseconds, and `Decoder.decode_time` returns a `Timestamp`.
+
 ### TLS
 
 The client speaks only HTTP/2, and uses TLS 1.3 or later in every mode except `disable`. The `tlsmode` option sets how it connects:
@@ -234,6 +262,14 @@ docker compose --profile integration down
 ```
 
 Set `HONU_TEST_HOST` to reach the replicas on another host, and `HONU_TEST_CERTS` to use certificates from another folder than `tmp/honudb/certs`. Restart the replicas (`docker compose --profile integration restart`) to delete their databases.
+
+### Lani golden vectors
+
+`tests/lani/test_golden.py` checks the lani encoder and decoder against the [golden vectors](https://honudb.dev/lani/golden.zip) that every lani implementation must match byte for byte, with a subtest for each vector. The tests download the zip once per run into the pytest cache (`.pytest_cache`). If the download fails, they use the copy from an earlier run, with a warning, and fail if there is none. To test against a local zip, such as a new version of the vectors, set `HONU_LANI_GOLDEN` to its path:
+
+```bash
+HONU_LANI_GOLDEN=path/to/golden.zip uv run pytest tests/lani/test_golden.py
+```
 
 ### Release
 
