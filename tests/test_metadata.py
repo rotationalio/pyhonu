@@ -9,17 +9,18 @@ import json
 
 from typing import Any
 from pathlib import Path
-from datetime import UTC, datetime, timezone, timedelta
 
 import httpx
 import pytest
 
+from honu.lani import Decoder, Encoder, Timestamp, marshal, unmarshal
 from honu.metadata import (
     Field,
     Index,
     Scalar,
     Version,
     Database,
+    LaniEnum,
     Metadata,
     FieldType,
     IndexType,
@@ -31,8 +32,15 @@ from honu.metadata import (
     SchemaVersion,
     EncryptionAlgorithm,
     CompressionAlgorithm,
+    decode_list,
+    decode_regions,
 )
 from honu.exceptions import InvalidReply
+from honu.lani.exceptions import (
+    LaniTruncated,
+    LaniUnknownCode,
+    LaniInvalidIPAddress,
+)
 
 TESTDATA = Path(__file__).parent / "testdata"
 COLLECTIONS = TESTDATA / "collections"
@@ -62,7 +70,7 @@ def test_collection_full():
             scalar=Scalar(1, 2),
             region="localhost",
             parent=Scalar(1, 1),
-            created=datetime(2026, 12, 14, 2, 49, 12, 864979, tzinfo=UTC),
+            created=Timestamp.parse("2026-12-14T02:49:12.864979583Z"),
         ),
         owner="01KCDH9B8XQ0A1N7V5JZQ2R3S4",
         group="01KCDH9B8XQ0A1N7V5JZQ2R3S5",
@@ -101,8 +109,8 @@ def test_collection_full():
                 id="6HQQ0840E0DKF4WF6PDEB5G3ZF",
             ),
         ),
-        created=datetime(2026, 12, 14, 2, 49, 12, 862587, tzinfo=UTC),
-        modified=datetime(2026, 12, 14, 2, 49, 12, 864979, tzinfo=UTC),
+        created=Timestamp.parse("2026-12-14T02:49:12.862587083Z"),
+        modified=Timestamp.parse("2026-12-14T02:49:12.864979583Z"),
     )
 
 
@@ -158,29 +166,29 @@ def test_encryption():
     [
         pytest.param(
             "2026-12-14T01:42:13.049077667Z",
-            datetime(2026, 12, 14, 1, 42, 13, 49077, tzinfo=UTC),
+            Timestamp.parse("2026-12-14T01:42:13.049077667Z"),
             id="nanoseconds",
         ),
         pytest.param(
             "2026-12-14T01:42:13Z",
-            datetime(2026, 12, 14, 1, 42, 13, tzinfo=UTC),
+            Timestamp.parse("2026-12-14T01:42:13Z"),
             id="seconds",
         ),
         pytest.param(
             "2026-12-14T03:42:13.5+02:00",
-            datetime(2026, 12, 14, 3, 42, 13, 500000, timezone(timedelta(hours=2))),
+            Timestamp.parse("2026-12-14T01:42:13.5Z"),
             id="offset",
         ),
         pytest.param(
             "2026-12-14T01:42:13",
-            datetime(2026, 12, 14, 1, 42, 13, tzinfo=UTC),
+            Timestamp.parse("2026-12-14T01:42:13Z"),
             id="naive-is-utc",
         ),
         pytest.param("0001-01-01T00:00:00Z", None, id="go-zero-time"),
         pytest.param("", None, id="empty"),
     ],
 )
-def test_times(value: str, expected: datetime | None):
+def test_times(value: str, expected: Timestamp | None):
     assert Collection.from_json({"created": value}).created == expected
 
 
@@ -287,7 +295,7 @@ def test_database_full():
             scalar=Scalar(9, 3),
             region="gcp-us-west-1a",
             parent=Scalar(9, 2),
-            created=datetime(2024, 11, 28, 21, 3, 51, tzinfo=UTC),
+            created=Timestamp.parse("2024-11-28T21:03:51Z"),
         ),
         owner="01JDYY8VJHHXJKVD5RF5W7MQ15",
         group="01JDYY94S6D3W15CYXQTSRPRNB",
@@ -304,8 +312,8 @@ def test_database_full():
         ),
         compression=Compression(algorithm=CompressionAlgorithm.NONE, level=1),
         flags=12,
-        created=datetime(2024, 11, 28, 21, 3, 51, tzinfo=UTC),
-        modified=datetime(2024, 11, 28, 21, 3, 51, tzinfo=UTC),
+        created=Timestamp.parse("2024-11-28T21:03:51Z"),
+        modified=Timestamp.parse("2024-11-28T21:03:51Z"),
     )
 
 
@@ -341,7 +349,7 @@ def test_metadata_full():
     """
     The object metadata fixture of the Go tests (pkg/metadata/testdata/metadata.json).
     """
-    created = datetime(2024, 11, 30, 10, 29, 59, tzinfo=UTC)
+    created = Timestamp.parse("2024-11-30T10:29:59Z")
     metadata = Metadata.from_json(load("full.json", OBJECTS))
     assert metadata == Metadata(
         object_id="01JDYY8VJHHXJKVD5RF5W7R8A3",
@@ -384,7 +392,7 @@ def test_metadata_created():
     """
     An object created with a schema, an owner, and a group by a v0.8.0 replica.
     """
-    created = datetime(2026, 12, 17, 0, 17, 47, 837742, tzinfo=UTC)
+    created = Timestamp.parse("2026-12-17T00:17:47.837742876Z")
     metadata = Metadata.from_json(load("created.json", OBJECTS))
     assert metadata == Metadata(
         object_id=OBJECT_ID,
@@ -422,7 +430,7 @@ def test_metadata_updated():
     """
     created = Metadata.from_json(load("created.json", OBJECTS))
     updated = Metadata.from_json(load("updated.json", OBJECTS))
-    modified = datetime(2026, 12, 17, 0, 17, 47, 863902, tzinfo=UTC)
+    modified = Timestamp.parse("2026-12-17T00:17:47.863902959Z")
     assert updated.version == Version(
         scalar=Scalar(1, 2),
         region="localhost",
@@ -483,6 +491,11 @@ def test_metadata_tombstone(version: Version | None, tombstone: bool, destroyed:
             {"created": "yesterday"},
             "collection.created must be an RFC 3339 time",
             id="time",
+        ),
+        pytest.param(
+            {"created": "2300-01-01T00:00:00Z"},
+            "collection.created must be an RFC 3339 time",
+            id="after-int64-nanoseconds",
         ),
         pytest.param({"acl": {}}, "collection.acl must be a list", id="list"),
         pytest.param(
@@ -609,18 +622,14 @@ def test_new_collection_to_json():
 
 def test_collection_round_trip():
     """
-    A collection decoded from a reply encodes back to the same JSON, except for the
-    unset ULIDs and null references that Go sends, and the nanoseconds of times.
+    A collection decoded from a reply encodes back to the same JSON, nanoseconds and
+    all, except for the unset ULIDs and null references that Go sends.
     """
     data = load("full.json")
     encoded = Collection.from_json(data).to_json()
 
     for index in data["indexes"]:
         del index["ref"], index["field"]["collection"]
-    for item in (data, data["version"]):
-        for key in ("created", "modified"):
-            if key in item:
-                item[key] = item[key][:26] + "Z"
     assert encoded == data
     assert Collection.from_json(encoded) == Collection.from_json(load("full.json"))
 
@@ -643,24 +652,28 @@ def test_encryption_to_json():
     "value,expected",
     [
         pytest.param(
-            datetime(2026, 12, 14, 1, 42, 13, 49077, tzinfo=UTC),
-            "2026-12-14T01:42:13.049077Z",
-            id="utc",
+            Timestamp.parse("2026-12-14T01:42:13.049077667Z"),
+            "2026-12-14T01:42:13.049077667Z",
+            id="nanoseconds",
         ),
         pytest.param(
-            datetime(2026, 12, 14, 1, 42, 13),
+            Timestamp.parse("2026-12-14T01:42:13Z"),
             "2026-12-14T01:42:13Z",
-            id="naive-is-utc",
+            id="seconds",
         ),
         pytest.param(
-            datetime(2026, 12, 14, 3, 42, 13, tzinfo=timezone(timedelta(hours=2))),
-            "2026-12-14T03:42:13+02:00",
-            id="offset",
+            Timestamp.parse("2026-12-14T01:42:13.5Z"),
+            "2026-12-14T01:42:13.5Z",
+            id="fraction",
         ),
     ],
 )
-def test_time_to_json(value: datetime, expected: str):
+def test_time_to_json(value: Timestamp, expected: str):
+    """
+    Times are written in RFC 3339 in UTC with their nanoseconds, as Go writes them.
+    """
     assert Collection(created=value).to_json() == {"created": expected}
+    assert Collection.from_json({"created": expected}).created == value
 
 
 def test_version_to_json():
@@ -735,11 +748,11 @@ def test_metadata_to_json_unset():
         "version": {
             "scalar": "1.1",
             "region": "localhost",
-            "created": "2026-12-17T00:17:47.851368Z",
+            "created": "2026-12-17T00:17:47.851368334Z",
         },
         "mime": "text/plain",
-        "created": "2026-12-17T00:17:47.851368Z",
-        "modified": "2026-12-17T00:17:47.851368Z",
+        "created": "2026-12-17T00:17:47.851368334Z",
+        "modified": "2026-12-17T00:17:47.851368334Z",
     }
 
 
@@ -769,8 +782,8 @@ def test_metadata_from_headers():
         mime="application/json",
         owner="01KCDH9B8XQ0A1N7V5JZQ2R3S4",
         group="01KCDH9B8XQ0A1N7V5JZQ2R3S5",
-        created=datetime(2026, 12, 17, 0, 17, 47, 837742, tzinfo=UTC),
-        modified=datetime(2026, 12, 17, 0, 17, 47, tzinfo=UTC),
+        created=Timestamp.parse("2026-12-17T00:17:47.837742876Z"),
+        modified=Timestamp.parse("2026-12-17T00:17:47Z"),
     )
 
 
@@ -842,7 +855,7 @@ def test_metadata_from_headers_naive_date():
     """
     headers = {**HEADERS, "Last-Modified": "Thu, 17 Dec 2026 00:17:47 -0000"}
     modified = Metadata.from_headers(headers).modified
-    assert modified == datetime(2026, 12, 17, 0, 17, 47, tzinfo=UTC)
+    assert modified == Timestamp.parse("2026-12-17T00:17:47Z")
 
 
 def test_metadata_from_tombstone_headers():
@@ -862,3 +875,155 @@ def test_metadata_from_tombstone_headers():
     assert tombstone.object_id == OBJECT_ID
     assert tombstone.is_tombstone
     assert not tombstone.is_destroyed
+
+
+@pytest.mark.parametrize(
+    "member,code",
+    [
+        pytest.param(CompressionAlgorithm.NONE, 0, id="compression-none"),
+        pytest.param(CompressionAlgorithm.GZIP, 1, id="compression-gzip"),
+        pytest.param(CompressionAlgorithm.XZ, 9, id="compression-xz"),
+        pytest.param(EncryptionAlgorithm.PLAINTEXT, 0, id="encryption-plaintext"),
+        pytest.param(EncryptionAlgorithm.RSA_OAEP_SHA512, 2, id="sealing"),
+        pytest.param(EncryptionAlgorithm.HPKE_MLKEM1024, 10, id="sealing-last"),
+        pytest.param(EncryptionAlgorithm.AES256_GCM, 101, id="encryption"),
+        pytest.param(EncryptionAlgorithm.XCHACHA20_POLY1305, 105, id="encryption-last"),
+        pytest.param(EncryptionAlgorithm.HMAC_SHA256, 201, id="signature"),
+        pytest.param(EncryptionAlgorithm.ML_DSA_87, 209, id="signature-last"),
+        pytest.param(IndexType.UNKNOWN, 0, id="index-unknown"),
+        pytest.param(IndexType.FOREIGN_KEY, 3, id="index-foreign-key"),
+        pytest.param(IndexType.BLOOM, 6, id="index-bloom"),
+        pytest.param(FieldType.ULID, 3, id="field-ulid"),
+        pytest.param(FieldType.VECTOR, 10, id="field-vector"),
+    ],
+)
+def test_lani_enum_codes(member: LaniEnum, code: int):
+    assert member.code == code
+    assert type(member).from_code(code) is member
+
+
+@pytest.mark.parametrize(
+    "cls,code",
+    [
+        pytest.param(CompressionAlgorithm, 10, id="compression"),
+        pytest.param(EncryptionAlgorithm, 11, id="encryption-gap"),
+        pytest.param(EncryptionAlgorithm, 255, id="encryption-max"),
+        pytest.param(IndexType, 7, id="index"),
+        pytest.param(FieldType, 11, id="field"),
+    ],
+)
+def test_lani_enum_unknown_code(cls: type[LaniEnum], code: int):
+    with pytest.raises(LaniUnknownCode, match=f"{code} is not the lani code of a"):
+        cls.from_code(code)
+
+
+@pytest.mark.parametrize(
+    "cls",
+    [CompressionAlgorithm, EncryptionAlgorithm, IndexType, FieldType],
+)
+def test_lani_enum_codes_complete(cls: type[LaniEnum]):
+    """
+    Every member has a code that fits in a uint8, and no two members share one.
+    """
+    codes = [member.code for member in cls]
+    assert len(set(codes)) == len(codes)
+    assert all(0 <= code <= 255 for code in codes)
+
+
+##########################################################################
+## Lani
+##########################################################################
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(Metadata(), id="metadata"),
+        pytest.param(Collection(), id="collection"),
+        pytest.param(Database(), id="database"),
+        pytest.param(Index(name="by_name"), id="index"),
+        pytest.param(Encryption(), id="encryption"),
+        pytest.param(Publisher(), id="publisher"),
+    ],
+)
+def test_lani_unset_fields(value: Any):  # noqa: ANN401 (any model)
+    """
+    Unset ULIDs, times, algorithms, and structs round trip as None, as Go's zero
+    values do.
+    """
+    assert unmarshal(marshal(value), type(value)) == value
+
+
+@pytest.mark.parametrize(
+    "region",
+    [
+        pytest.param("lke-us-east-1a", id="known"),
+        pytest.param("1840099", id="unknown-code"),
+        pytest.param("", id="unset"),
+    ],
+)
+def test_lani_version_region(region: str):
+    version = Version(Scalar(8, 12), region=region)
+    assert unmarshal(marshal(version), Version) == version
+
+
+def test_lani_version_unknown_region_name():
+    with pytest.raises(LaniUnknownCode, match="'lke-mars-1a' is not a known region"):
+        marshal(Version(Scalar(1, 1), region="lke-mars-1a"))
+
+
+@pytest.mark.parametrize(
+    "ipaddr",
+    [
+        pytest.param("192.0.2.1", id="ipv4"),
+        pytest.param("2001:db8::1", id="ipv6"),
+        pytest.param("", id="unset"),
+    ],
+)
+def test_lani_publisher_ipaddr(ipaddr: str):
+    publisher = Publisher(publisher_id=OBJECT_ID, ipaddr=ipaddr)
+    assert unmarshal(marshal(publisher), Publisher) == publisher
+
+
+def test_lani_publisher_ipv4_mapped():
+    """
+    An IPv4 address in its 16-byte IPv6 form is written as IPv4, as Go writes it.
+    """
+    encoder = Encoder()
+    Publisher().encode_lani(encoder)
+    data = bytearray(encoder.getvalue())
+    data[32:33] = bytes([16]) + bytes(10) + b"\xff\xff" + bytes([192, 0, 2, 1])
+    assert Publisher.decode_lani(Decoder(data)).ipaddr == "192.0.2.1"
+
+
+def test_lani_publisher_invalid_ipaddr():
+    with pytest.raises(LaniInvalidIPAddress, match="'localhost' is not an IP address"):
+        marshal(Publisher(ipaddr="localhost"))
+
+    encoder = Encoder()
+    Publisher().encode_lani(encoder)
+    data = bytearray(encoder.getvalue())
+    data[32:33] = bytes([5]) + bytes(5)
+    with pytest.raises(LaniInvalidIPAddress, match="4 or 16 bytes, not 5"):
+        Publisher.decode_lani(Decoder(data))
+
+
+def test_lani_regions_truncated():
+    """
+    A count of regions larger than the data is truncated, and leaves the offset
+    before the count.
+    """
+    decoder = Decoder(bytes.fromhex("ff0101"))
+    with pytest.raises(LaniTruncated):
+        decode_regions(decoder)
+    assert decoder.offset == 0
+
+
+def test_lani_list_without_nil_items():
+    """
+    The models cannot hold a nil item in a list, so it is left out.
+    """
+    acl = AccessControl(client_id=OBJECT_ID, permissions=6)
+    encoder = Encoder()
+    encoder.encode_struct_list([acl, None, acl])
+    assert decode_list(Decoder(encoder.getvalue()), AccessControl) == (acl, acl)

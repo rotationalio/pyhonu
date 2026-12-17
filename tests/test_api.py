@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 
-from honu.api import CountReply, StatusReply
-from honu.exceptions import InvalidReply
+from honu.api import Reply, CountReply, StatusReply, StreamStatus, RestoreRequest
+from honu.exceptions import ErrorDetail, InvalidReply
 
 
 @pytest.mark.parametrize(
@@ -96,3 +96,97 @@ def test_count_reply_invalid(data: object, message: str):
     with pytest.raises(InvalidReply) as excinfo:
         CountReply.from_json(data)
     assert str(excinfo.value) == f"{InvalidReply.default_message}: {message}"
+
+
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        pytest.param({"success": True}, Reply(success=True), id="success"),
+        pytest.param(
+            {
+                "success": False,
+                "error": "could not validate the request",
+                "errors": [{"field": "name", "error": "name is required"}],
+            },
+            Reply(
+                error="could not validate the request",
+                errors=(ErrorDetail("name", "name is required"),),
+            ),
+            id="errors",
+        ),
+        pytest.param({"errors": None}, Reply(), id="null-errors"),
+    ],
+)
+def test_reply(data: dict[str, Any], expected: Reply):
+    assert Reply.from_json(data) == expected
+
+
+@pytest.mark.parametrize(
+    "data,message",
+    [
+        pytest.param([], "expected an object", id="not-an-object"),
+        pytest.param({"success": 1}, "success must be a boolean", id="success"),
+        pytest.param({"errors": {}}, "errors must be a list", id="errors"),
+        pytest.param({"errors": ["bad"]}, "each error must be an object", id="error"),
+        pytest.param({"error": 1}, "error must be a string", id="message"),
+    ],
+)
+def test_reply_invalid(data: object, message: str):
+    with pytest.raises(InvalidReply, match=message):
+        Reply.from_json(data)
+
+
+def test_restore_request():
+    request = RestoreRequest.from_json({"version": "8.12"})
+    assert request == RestoreRequest("8.12")
+    assert request.to_json() == {"version": "8.12"}
+
+
+@pytest.mark.parametrize(
+    "data,message",
+    [
+        pytest.param([], "expected an object", id="not-an-object"),
+        pytest.param({}, "version must be a string", id="missing"),
+    ],
+)
+def test_restore_request_invalid(data: object, message: str):
+    with pytest.raises(InvalidReply, match=message):
+        RestoreRequest.from_json(data)
+
+
+@pytest.mark.parametrize(
+    "data,expected,complete",
+    [
+        pytest.param(
+            {"code": 200, "count": 3}, StreamStatus(200, count=3), True, id="complete"
+        ),
+        pytest.param(
+            {"code": 500, "message": "internal server error", "count": 1},
+            StreamStatus(500, "internal server error", 1),
+            False,
+            id="error",
+        ),
+        pytest.param({"code": 200}, StreamStatus(200), True, id="no-count"),
+    ],
+)
+def test_stream_status(data: dict[str, Any], expected: StreamStatus, complete: bool):
+    status = StreamStatus.from_json(data)
+    assert status == expected
+    assert status.complete is complete
+
+
+@pytest.mark.parametrize(
+    "data,message",
+    [
+        pytest.param([], "expected an object", id="not-an-object"),
+        pytest.param({}, "code must be a non-negative integer", id="missing-code"),
+        pytest.param(
+            {"code": 200, "count": -1},
+            "count must be a non-negative integer",
+            id="negative-count",
+        ),
+    ],
+)
+def test_stream_status_invalid(data: object, message: str):
+    with pytest.raises(InvalidReply, match=message):
+        StreamStatus.from_json(data)

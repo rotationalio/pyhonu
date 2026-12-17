@@ -5,8 +5,9 @@ replication to maintain consistency across multiple replicas. The HonuDB is inte
 to store documents and vectors for AI/ML workloads.
 """
 
-from .api import CountReply, StatusReply
+from .api import Reply, CountReply, StatusReply, StreamStatus, RestoreRequest
 from .dsn import DSN, TLSMode, parse_dsn
+from .lani import Timestamp
 from .mime import detect_mime
 from .client import Client, AsyncClient
 from .objects import Object, ObjectState
@@ -67,10 +68,12 @@ from .lani.exceptions import (
     LaniTruncated,
     LaniOutOfRange,
     LaniInvalidULID,
+    LaniUnknownCode,
     LaniTrailingData,
     LaniInvalidString,
     LaniInvalidVarint,
     LaniInvalidBoolean,
+    LaniInvalidIPAddress,
     LaniUnrepresentableTime,
 )
 
@@ -113,12 +116,14 @@ __all__ = [
     "InvalidTLSMode",
     "LaniError",
     "LaniInvalidBoolean",
+    "LaniInvalidIPAddress",
     "LaniInvalidString",
     "LaniInvalidULID",
     "LaniInvalidVarint",
     "LaniOutOfRange",
     "LaniTrailingData",
     "LaniTruncated",
+    "LaniUnknownCode",
     "LaniUnrepresentableTime",
     "Metadata",
     "MutualTLSCertificate",
@@ -131,12 +136,16 @@ __all__ = [
     "Object",
     "ObjectState",
     "Publisher",
+    "Reply",
     "RequestFailed",
     "RequestTimeout",
+    "RestoreRequest",
     "Scalar",
     "SchemaVersion",
     "ServiceUnavailable",
     "StatusReply",
+    "StreamStatus",
+    "Timestamp",
     "TLSDisabled",
     "TLSMode",
     "TLSOptionsConflict",

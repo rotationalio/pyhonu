@@ -128,11 +128,11 @@ scalar = unmarshal(data, Scalar)
 
 `marshal` returns a frame: the size of the encoding as a uvarint, followed by the encoding. To read frames from a stream as its chunks arrive, feed the chunks to a `honu.lani.FrameReader` and iterate over it for each complete frame. Data that cannot be encoded or decoded raises a subclass of `honu.LaniError`.
 
-Lani writes a time as int64 nanoseconds since the Unix epoch, which `honu.lani.Timestamp` holds; `None` is Go's zero time. A `Timestamp` keeps the nanoseconds that a `datetime` cannot:
+Lani writes a time as int64 nanoseconds since the Unix epoch, which `honu.Timestamp` holds; `None` is Go's zero time. The `created` and `modified` times of databases, collections, objects, and versions are `Timestamp`s too. A `Timestamp` keeps the nanoseconds that a `datetime` cannot:
 
 ```python
 from datetime import UTC, datetime
-from honu.lani import Timestamp
+from honu import Timestamp
 
 ts = Timestamp.parse("2025-09-16T12:00:00.123456789Z")
 print(ts)  # 2025-09-16T12:00:00.123456789Z
@@ -141,6 +141,24 @@ Timestamp.from_datetime(datetime.now(UTC))
 ```
 
 `Encoder.encode_time` also takes a `datetime` with a time zone or an `int` of nanoseconds, and `Decoder.decode_time` returns a `Timestamp`.
+
+The metadata types (`Metadata`, `Collection`, `Database`, `Version`, and the types they hold) and the API replies (`Reply`, `StatusReply`, `CountReply`, `RestoreRequest`, `StreamStatus`) all encode and decode with `marshal` and `unmarshal`. A region is written as its numeric code; a code this client does not know decodes as its digits, such as `"9999"`.
+
+An `Object` encodes in the stored object format: the storage version (1), the document, and the metadata. A tombstone stores an empty document. `honu.streams` reads the bodies that hold many values, as their chunks arrive:
+
+- An object stream is a stored object for each object, then a `StreamStatus` that ends the stream. `ObjectStreamReader` returns the objects as they complete, and its `close` method returns the status, or raises `LaniTruncated` if the stream ended before it.
+- A collection list is a frame for each collection; an empty body is an empty list. `CollectionListReader` returns the collections as they complete.
+
+```python
+from honu.streams import ObjectStreamReader
+
+reader = ObjectStreamReader()
+for chunk in body:
+    reader.feed(chunk)
+    for obj in reader:
+        print(obj.metadata.object_id)
+status = reader.close()  # StreamStatus(code=200, message="", count=2)
+```
 
 ### TLS
 

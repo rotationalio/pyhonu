@@ -13,12 +13,14 @@ from ..exceptions import HonuError
 __all__ = [
     "LaniError",
     "LaniInvalidBoolean",
+    "LaniInvalidIPAddress",
     "LaniInvalidString",
     "LaniInvalidULID",
     "LaniInvalidVarint",
     "LaniOutOfRange",
     "LaniTrailingData",
     "LaniTruncated",
+    "LaniUnknownCode",
     "LaniUnrepresentableTime",
 ]
 
@@ -103,3 +105,21 @@ class LaniTrailingData(LaniError):
     """
 
     default_message = "lani data remains after the value was decoded"
+
+
+class LaniUnknownCode(LaniError):
+    """
+    A lani code, such as the uint8 code of an enumeration or the code of a region,
+    has no known value, or a value has no lani code.
+    """
+
+    default_message = "the value has no lani code"
+
+
+class LaniInvalidIPAddress(LaniError):
+    """
+    An IP address cannot be encoded in lani, which writes it as its 4 bytes (IPv4) or
+    16 bytes (IPv6), or lani data holds an IP address of another length.
+    """
+
+    default_message = "a lani IP address must be 4 or 16 bytes"

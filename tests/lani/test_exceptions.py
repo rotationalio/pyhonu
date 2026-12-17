@@ -14,6 +14,7 @@ from honu.lani.exceptions import (
     LaniTruncated,
     LaniOutOfRange,
     LaniInvalidULID,
+    LaniUnknownCode,
     LaniTrailingData,
     LaniInvalidString,
     LaniInvalidVarint,
@@ -60,6 +61,7 @@ from honu.lani.exceptions import (
             "lani data remains after the value was decoded",
             id="trailing-data",
         ),
+        pytest.param(LaniUnknownCode, "the value has no lani code", id="unknown-code"),
     ],
 )
 def test_lani_errors(cls: type[LaniError], message: str):
