@@ -6,7 +6,8 @@ pkg/client/client.go and negotiate.go of rotationalio/honu).
 Content negotiation follows the Go client: each request body is sent in the client's
 format if the value can be encoded in it, and each reply is accepted in the client's
 format if its type can be decoded from it, with JSON as the fallback that every value
-supports. The format argument chooses lani or JSON (see DEFAULT_FORMAT).
+supports. The format argument chooses lani (the default) or JSON (see
+DEFAULT_FORMAT).
 """
 
 import json

@@ -164,6 +164,17 @@ with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
 
 `retrieve_version` raises `honu.NotFound` for a version that was never stored, and `honu.Deleted` for a deleted object. `restore_version` raises `honu.NotFound` for a missing version and `honu.Deleted` for a deleted object.
 
+### Formats
+
+The client sends requests and accepts replies in [lani](#lani) by default, as the Go client does. A value that cannot be encoded or decoded in lani is sent or accepted as JSON instead. To use JSON for every request and reply, pass `format="json"`:
+
+```python
+with honu.Client("honu://localhost/reef?tlsmode=disable", format="json") as client:
+    print(client.status())
+```
+
+`format` accepts `lani`, `json`, or their media types (`application/honu+lani` and `application/json`), in any case. Object and version streams are always lani, whatever the format, since the replica streams them only in lani.
+
 ### Lani
 
 [Lani](https://honudb.dev/architecture/lani/) is the binary format that Honu stores metadata in. `honu.lani` encodes and decodes it. Lani has no field names: a type writes its fields in a fixed order with an `Encoder` and reads them back in the same order with a `Decoder`. A type that does this has an `encode_lani` method and a `decode_lani` class method, as `honu.Scalar` does:

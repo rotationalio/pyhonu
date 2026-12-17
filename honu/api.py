@@ -2,9 +2,10 @@
 The types that the client sends to and receives from the v1 API of a Honu replica, as
 defined in pkg/api/v1 of rotationalio/honu.
 
-Each reply type decodes itself from JSON with ``from_json``, which is how the client's
-content negotiation knows that it can be read from a JSON reply (see honu.request),
-and encodes and decodes itself in lani with ``encode_lani`` and ``decode_lani``.
+Each reply type decodes itself from JSON with ``from_json``, and encodes and decodes
+itself in lani with ``encode_lani`` and ``decode_lani``. The client's content
+negotiation (see honu.request) uses those methods to choose the format of each
+request and reply: lani by default, and JSON for a type that does not support it.
 """
 
 from typing import Any, Self, Protocol

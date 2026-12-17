@@ -559,9 +559,9 @@ class Client(BaseClient):
     (connecting, sending, and each read of the reply) rather than the whole request,
     so a long stream is not cut off while the server keeps sending it.
 
-    The format argument is "lani" or "json", or the media type of either, and
-    chooses the format of request and reply bodies. A value that cannot be encoded or
-    decoded in the format is sent or accepted as JSON instead.
+    The format argument is "lani" (the default) or "json", or the media type of
+    either, and chooses the format of request and reply bodies. A value that cannot
+    be encoded or decoded in the format is sent or accepted as JSON instead.
 
     Use the client as a context manager, or call close, to close its connections::
 
