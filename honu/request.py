@@ -26,6 +26,7 @@ from .objects import Object, ObjectState
 from .metadata import Metadata
 from .exceptions import (
     JSON,
+    LANI,
     Deleted,
     InvalidReply,
     InvalidRequest,
@@ -52,9 +53,6 @@ __all__ = [
     "request_timeout",
     "user_agent",
 ]
-
-# The media type of lani, the format of every stream the client reads.
-LANI = "application/honu+lani"
 
 # The languages that the client accepts error messages in.
 ACCEPT_LANGUAGE = "en-US,en"

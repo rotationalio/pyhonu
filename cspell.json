@@ -70,6 +70,7 @@
     "שלום"
   ],
   "ignoreWords": [
+    "aclose",
     "addext",
     "addopts",
     "aread",

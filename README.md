@@ -114,6 +114,34 @@ Object IDs are ULIDs, such as `01KCDH9B8XQ0A1N7V5JZQ2R3T0`, and the client raise
 
 `retrieve_object` reads the metadata from the reply's headers, which do not include all of it, such as the collection ID. Use `retrieve_metadata` for all of it. To check an object without reading it, `object_exists` returns `honu.ObjectState.LIVE`, `DELETED`, or `NOT_FOUND`.
 
+#### Lists of objects and versions
+
+`list_objects` returns the latest version of each object in a collection, in order of object ID. `list_versions` returns every version of an object, newest first, including its tombstone. Both read the replica's stream as it arrives, without pagination, so a long list is never held in memory at once:
+
+```python
+with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
+    for obj in client.list_objects("ducks"):
+        print(obj.metadata.object_id, obj.data)
+
+    # Include deleted objects, or deleted and destroyed ones, from a starting ID
+    client.list_objects("ducks", tombstones=True)
+    client.list_objects("ducks", destroyed=True, start="01KCDH9B8XQ0A1N7V5JZQ2R3T0")
+
+    # Stop early: leaving the with block closes the stream
+    with client.list_objects("ducks") as objects:
+        first = next(objects)
+```
+
+The request is sent when the iteration starts, so errors such as `honu.NotFound` for a missing collection are raised by the loop, not by the call. A list that ends before its last frame raises `honu.LaniTruncated`, and a list that the replica ends early raises the `honu.APIError` it reports, so a partial list is never mistaken for a complete one.
+
+Stopping a list early closes its stream, so the replica stops sending it and the client can send the next request. A blocking `for` loop that stops early closes the stream as soon as the stream is no longer used. In the asyncio client, the event loop closes it later, so use `async with` or `aclose()` to close it at once:
+
+```python
+async with client.list_objects("ducks") as objects:
+    async for obj in objects:
+        ...
+```
+
 ### Lani
 
 [Lani](https://honudb.dev/architecture/lani/) is the binary format that Honu stores metadata in. `honu.lani` encodes and decodes it. Lani has no field names: a type writes its fields in a fixed order with an `Encoder` and reads them back in the same order with a `Decoder`. A type that does this has an `encode_lani` method and a `decode_lani` class method, as `honu.Scalar` does:

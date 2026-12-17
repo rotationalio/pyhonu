@@ -478,7 +478,8 @@ STATUS_ERRORS: dict[int, type[APIError]] = {
 # The formats of error replies that the client can decode, by media type.
 JSON = "application/json"
 MSGPACK = "application/msgpack"
-REPLY_FORMATS = frozenset((JSON, MSGPACK))
+LANI = "application/honu+lani"
+REPLY_FORMATS = frozenset((JSON, MSGPACK, LANI))
 
 
 def error_from_reply(
@@ -490,11 +491,10 @@ def error_from_reply(
 
     The message and details come from the server's error reply, which has the fields
     ``success``, ``error``, and ``errors`` (a list of ``field`` and ``error`` pairs)
-    in JSON or msgpack. As in the Go client, a reply without a Content-Type is read
-    as JSON, and if the reply is empty, is in another format, cannot be decoded, or
-    has no error message, the message is the standard text for the status code and
-    the reply's details are ignored. Error replies in lani are not decoded yet, so
-    they also get the standard text.
+    in JSON, msgpack, or lani. As in the Go client, a reply without a Content-Type is
+    read as JSON, and if the reply is empty, is in another format, cannot be decoded,
+    or has no error message, the message is the standard text for the status code and
+    the reply's details are ignored.
     """
     message, details = None, ()
     media_type = reply_format(content_type)
@@ -520,7 +520,7 @@ def error_from_status(
 def reply_format(content_type: str | None) -> str | None:
     """
     Returns the media type of a reply's Content-Type if the client can decode error
-    replies in it (JSON or msgpack), or None if it cannot. As in the Go client, a
+    replies in it (JSON, msgpack, or lani), or None if it cannot. As in the Go client, a
     missing or blank Content-Type is JSON, and parameters such as charset and the
     case of the media type are ignored.
     """
@@ -535,10 +535,13 @@ def parse_reply(
     content: bytes, media_type: str
 ) -> tuple[str | None, tuple[ErrorDetail, ...]]:
     """
-    Returns the error message and the error details of an error reply in JSON or
-    msgpack, or no message if the reply cannot be decoded or has no error message.
-    Details that are not maps with a string field and error are skipped.
+    Returns the error message and the error details of an error reply in JSON,
+    msgpack, or lani, or no message if the reply cannot be decoded or has no error
+    message. Details that are not maps with a string field and error are skipped.
     """
+    if media_type == LANI:
+        return parse_lani_reply(content)
+
     try:
         if media_type == MSGPACK:
             reply = msgpack.unpackb(content, raw=False)
@@ -566,3 +569,24 @@ def parse_reply(
                 details.append(ErrorDetail(field=field, error=error))
 
     return message, tuple(details)
+
+
+def parse_lani_reply(content: bytes) -> tuple[str | None, tuple[ErrorDetail, ...]]:
+    """
+    Returns the error message and the error details of an error reply in lani, a
+    frame of a Reply, or no message if the reply cannot be decoded or has no error
+    message.
+    """
+    # Imported here: the lani package imports this module when it is loaded.
+    from .api import Reply
+    from .lani import unmarshal
+
+    try:
+        reply = unmarshal(content, Reply)
+    except ValueError:
+        # Every lani decoding error is a LaniError, which is a ValueError.
+        return None, ()
+
+    if not reply.error:
+        return None, ()
+    return reply.error, reply.errors
