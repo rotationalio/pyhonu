@@ -13,7 +13,7 @@ import asyncio
 import logging
 
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
 from urllib.parse import quote
 from collections.abc import (
     Callable,
@@ -46,12 +46,14 @@ from .objects import Object, ObjectState
 from .request import (
     LANI,
     STATUS_PATH,
+    DEFAULT_FORMAT,
     WAIT_FOR_READY_TIMEOUT,
     backoff,
     read_list,
     read_reply,
     check_reply,
     check_stream,
+    parse_format,
     build_request,
     decode_object,
     decode_status,
@@ -98,6 +100,8 @@ class BaseClient:
     # The canonical name of the DSN's database, or "" if the DSN names none.
     database: str
     timeout: float | None
+    # The media type of request and reply bodies: lani or JSON.
+    format: str
     ssl_context: ssl.SSLContext | None
 
     def __init__(
@@ -105,6 +109,7 @@ class BaseClient:
         dsn: str | DSN,
         *,
         timeout: float | None = None,
+        format: str = DEFAULT_FORMAT,
         tls_chain: PathLike | None = None,
         tls_cert: PathLike | None = None,
         tls_key: PathLike | None = None,
@@ -119,6 +124,7 @@ class BaseClient:
             self.dsn = dsn
         self.database = canonical_name(self.dsn.database)
         self.timeout = request_timeout(self.dsn, timeout)
+        self.format = parse_format(format)
 
         arguments = CertFiles.from_arguments(
             chain=tls_chain, cert=tls_cert, key=tls_key, ca_cert=tls_ca_cert
@@ -155,11 +161,23 @@ class BaseClient:
         """
         return self.dsn.tls_mode
 
+    def _request(
+        self,
+        method: str,
+        path: str,
+        **kwargs: Any,  # noqa: ANN401 (pass-through)
+    ) -> httpx.Request:
+        """
+        Returns a request to the path at the client's endpoint, in the client's
+        format (see build_request).
+        """
+        return build_request(self.endpoint, method, path, format=self.format, **kwargs)
+
     def _status_request(self) -> httpx.Request:
         """
         Returns a request for the status of the replica.
         """
-        return build_request(self.endpoint, "GET", STATUS_PATH, reply=StatusReply)
+        return self._request("GET", STATUS_PATH, reply=StatusReply)
 
     def _ready_request(self, remaining: float) -> httpx.Request:
         """
@@ -171,7 +189,7 @@ class BaseClient:
         if self.timeout is not None:
             timeout = min(timeout, self.timeout)
 
-        request = build_request(self.endpoint, "GET", STATUS_PATH)
+        request = self._request("GET", STATUS_PATH)
         request.extensions["timeout"] = httpx.Timeout(timeout).as_dict()
         return request
 
@@ -179,7 +197,7 @@ class BaseClient:
         """
         Returns a request for the metadata of every database.
         """
-        return build_request(self.endpoint, "GET", DATABASES_PATH, reply=Database)
+        return self._request("GET", DATABASES_PATH, reply=Database)
 
     def _create_database_request(self, database: Database | str) -> httpx.Request:
         """
@@ -187,8 +205,7 @@ class BaseClient:
         """
         if isinstance(database, str):
             database = Database(name=database)
-        return build_request(
-            self.endpoint,
+        return self._request(
             "POST",
             DATABASES_PATH,
             data=database.to_json(),
@@ -200,20 +217,20 @@ class BaseClient:
         Returns a request for the metadata of the database with the name.
         """
         path = database_path(name)
-        return build_request(self.endpoint, "GET", path, reply=Database)
+        return self._request("GET", path, reply=Database)
 
     def _drop_database_request(self, name: str) -> httpx.Request:
         """
         Returns a request that drops the database with the name.
         """
-        return build_request(self.endpoint, "DELETE", database_path(name))
+        return self._request("DELETE", database_path(name))
 
     def _list_collections_request(self) -> httpx.Request:
         """
         Returns a request for the metadata of every collection.
         """
         path = self._collections_path()
-        return build_request(self.endpoint, "GET", path, reply=Collection)
+        return self._request("GET", path, reply=Collection)
 
     def _create_collection_request(self, collection: Collection | str) -> httpx.Request:
         """
@@ -221,8 +238,7 @@ class BaseClient:
         """
         if isinstance(collection, str):
             collection = Collection(name=collection)
-        return build_request(
-            self.endpoint,
+        return self._request(
             "POST",
             self._collections_path(),
             data=collection.to_json(),
@@ -234,7 +250,7 @@ class BaseClient:
         Returns a request for the metadata of the collection with the ID or name.
         """
         path = self._collection_path(collection_id)
-        return build_request(self.endpoint, "GET", path, reply=Collection)
+        return self._request("GET", path, reply=Collection)
 
     def _update_collection_request(self, collection: Collection) -> httpx.Request:
         """
@@ -247,8 +263,7 @@ class BaseClient:
                 f"{InvalidRequest.default_message}: "
                 "the collection to update needs an ID or a name"
             )
-        return build_request(
-            self.endpoint,
+        return self._request(
             "PUT",
             self._collection_path(identifier),
             data=collection.to_json(),
@@ -259,8 +274,7 @@ class BaseClient:
         """
         Returns a request that drops the collection with the ID or name.
         """
-        return build_request(
-            self.endpoint,
+        return self._request(
             "DELETE",
             self._collection_path(collection_id),
             params={"operation": "drop"},
@@ -283,8 +297,7 @@ class BaseClient:
         headers = object_headers(schema, owner, group)
         if object_id is not None:
             headers[HEADER_OBJECT_ID] = check_object_id(object_id)
-        return build_request(
-            self.endpoint,
+        return self._request(
             "POST",
             self._objects_path(collection_id),
             document=data,
@@ -311,8 +324,7 @@ class BaseClient:
         headers = object_headers(schema, owner, group)
         if expected is not None:
             headers["If-Match"] = expected.etag()
-        return build_request(
-            self.endpoint,
+        return self._request(
             "PUT",
             self._object_path(collection_id, object_id),
             document=data,
@@ -328,7 +340,7 @@ class BaseClient:
         Returns a HEAD request for the state of the object.
         """
         path = self._object_path(collection_id, object_id)
-        return build_request(self.endpoint, "HEAD", path)
+        return self._request("HEAD", path)
 
     def _retrieve_object_request(
         self, collection_id: str, object_id: str
@@ -338,7 +350,7 @@ class BaseClient:
         which the replica sends in the document's own type.
         """
         path = self._object_path(collection_id, object_id)
-        return build_request(self.endpoint, "GET", path, headers={"Accept": "*/*"})
+        return self._request("GET", path, headers={"Accept": "*/*"})
 
     def _retrieve_metadata_request(
         self, collection_id: str, object_id: str
@@ -347,7 +359,7 @@ class BaseClient:
         Returns a request for the metadata of the latest version of the object.
         """
         path = f"{self._object_path(collection_id, object_id)}/meta"
-        return build_request(self.endpoint, "GET", path, reply=Metadata)
+        return self._request("GET", path, reply=Metadata)
 
     def _retrieve_version_request(
         self, collection_id: str, object_id: str, version: Scalar
@@ -357,7 +369,7 @@ class BaseClient:
         in the document's own type, as in a retrieve of the latest version.
         """
         path = self._version_path(collection_id, object_id, version)
-        return build_request(self.endpoint, "GET", path, headers={"Accept": "*/*"})
+        return self._request("GET", path, headers={"Accept": "*/*"})
 
     def _retrieve_version_metadata_request(
         self, collection_id: str, object_id: str, version: Scalar
@@ -366,7 +378,7 @@ class BaseClient:
         Returns a request for the metadata of the version of the object.
         """
         path = f"{self._version_path(collection_id, object_id, version)}/meta"
-        return build_request(self.endpoint, "GET", path, reply=Metadata)
+        return self._request("GET", path, reply=Metadata)
 
     def _restore_version_request(
         self, collection_id: str, object_id: str, version: Scalar
@@ -376,8 +388,7 @@ class BaseClient:
         version with the document and metadata of the restored version.
         """
         path = self._versions_path(collection_id, object_id)
-        return build_request(
-            self.endpoint,
+        return self._request(
             "POST",
             path,
             data=RestoreRequest(version=str(version)).to_json(),
@@ -392,14 +403,14 @@ class BaseClient:
         """
         path = self._object_path(collection_id, object_id)
         headers = {HEADER_DESTROY: "true"} if destroy else None
-        return build_request(self.endpoint, "DELETE", path, headers=headers)
+        return self._request("DELETE", path, headers=headers)
 
     def _count_objects_request(self, collection_id: str) -> httpx.Request:
         """
         Returns a request for the number of live objects in the collection.
         """
         path = f"{self._collection_path(collection_id)}/count"
-        return build_request(self.endpoint, "GET", path, reply=CountReply)
+        return self._request("GET", path, reply=CountReply)
 
     def _list_objects_request(
         self,
@@ -548,6 +559,10 @@ class Client(BaseClient):
     (connecting, sending, and each read of the reply) rather than the whole request,
     so a long stream is not cut off while the server keeps sending it.
 
+    The format argument is "lani" or "json", or the media type of either, and
+    chooses the format of request and reply bodies. A value that cannot be encoded or
+    decoded in the format is sent or accepted as JSON instead.
+
     Use the client as a context manager, or call close, to close its connections::
 
         with honu.Client("honu://localhost?tlsmode=disable") as client:
@@ -562,6 +577,7 @@ class Client(BaseClient):
         dsn: str | DSN,
         *,
         timeout: float | None = None,
+        format: str = DEFAULT_FORMAT,
         tls_chain: PathLike | None = None,
         tls_cert: PathLike | None = None,
         tls_key: PathLike | None = None,
@@ -572,6 +588,7 @@ class Client(BaseClient):
         super().__init__(
             dsn,
             timeout=timeout,
+            format=format,
             tls_chain=tls_chain,
             tls_cert=tls_cert,
             tls_key=tls_key,
@@ -1002,6 +1019,7 @@ class AsyncClient(BaseClient):
         dsn: str | DSN,
         *,
         timeout: float | None = None,
+        format: str = DEFAULT_FORMAT,
         tls_chain: PathLike | None = None,
         tls_cert: PathLike | None = None,
         tls_key: PathLike | None = None,
@@ -1012,6 +1030,7 @@ class AsyncClient(BaseClient):
         super().__init__(
             dsn,
             timeout=timeout,
+            format=format,
             tls_chain=tls_chain,
             tls_cert=tls_cert,
             tls_key=tls_key,

@@ -24,10 +24,13 @@ from mocks import (
 from honu.api import StatusReply
 from honu.dsn import TLSMode, parse_dsn
 from honu.client import AsyncClient
-from honu.request import user_agent
+from honu.request import DEFAULT_FORMAT, user_agent
 from honu.exceptions import (
+    JSON,
+    LANI,
     NotReady,
     ClientClosed,
+    InvalidFormat,
     RequestFailed,
     InvalidTimeout,
     ServiceUnavailable,
@@ -36,8 +39,14 @@ from honu.exceptions import (
 pytestmark = pytest.mark.anyio
 
 
-def mock_client(handler: Replies, timeout: float | None = None) -> AsyncClient:
-    return AsyncClient(DSN, timeout=timeout, transport=httpx.MockTransport(handler))
+def mock_client(
+    handler: Replies,
+    timeout: float | None = None,
+    format: str = DEFAULT_FORMAT,
+) -> AsyncClient:
+    return AsyncClient(
+        DSN, timeout=timeout, format=format, transport=httpx.MockTransport(handler)
+    )
 
 
 ##########################################################################
@@ -106,6 +115,27 @@ async def test_status():
     assert request.headers["Accept"] == "application/json"
     assert request.headers["User-Agent"] == user_agent()
     assert request.extensions["timeout"] == httpx.Timeout(2.5).as_dict()
+
+
+async def test_format():
+    handler = Replies([httpx.Response(200, json=STATUS)])
+    async with mock_client(handler, format=LANI) as client:
+        assert client.format == LANI
+        assert await client.status() == StatusReply(**STATUS)
+    assert handler.requests[0].headers["Accept"] == LANI
+
+
+async def test_format_json():
+    handler = Replies([httpx.Response(200, json=STATUS)])
+    async with mock_client(handler, format="json") as client:
+        assert client.format == JSON
+        assert await client.status() == StatusReply(**STATUS)
+    assert handler.requests[0].headers["Accept"] == JSON
+
+
+async def test_invalid_format():
+    with pytest.raises(InvalidFormat, match="format must be lani or json"):
+        mock_client(Replies([]), format="msgpack")
 
 
 async def test_status_maintenance():

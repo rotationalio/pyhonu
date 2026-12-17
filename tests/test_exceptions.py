@@ -29,6 +29,7 @@ from honu.exceptions import (
     ClientClosed,
     InvalidReply,
     AlreadyExists,
+    InvalidFormat,
     NameCharacter,
     RequestFailed,
     UnknownDriver,
@@ -73,6 +74,11 @@ CONFIGURATION_ERRORS = [
         InvalidTimeout,
         "timeout must be a duration that is not negative, such as 30s",
         id="invalid-timeout",
+    ),
+    pytest.param(
+        InvalidFormat,
+        "format must be lani or json",
+        id="invalid-format",
     ),
     pytest.param(
         TLSDisabled,

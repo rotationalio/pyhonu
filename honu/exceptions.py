@@ -40,6 +40,7 @@ __all__ = [
     "HonuError",
     "InvalidCertificate",
     "InvalidDSN",
+    "InvalidFormat",
     "InvalidName",
     "InvalidReply",
     "InvalidRequest",
@@ -129,6 +130,14 @@ class InvalidTimeout(ConfigurationError):
     """
 
     default_message = "timeout must be a duration that is not negative, such as 30s"
+
+
+class InvalidFormat(ConfigurationError):
+    """
+    The format of a client is not one that it can send and receive.
+    """
+
+    default_message = "format must be lani or json"
 
 
 class TLSDisabled(ConfigurationError):
