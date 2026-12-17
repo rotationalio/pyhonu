@@ -1,0 +1,16 @@
+{
+  "oid": "01MA0NSETB3PRS81YRQR89GBYH",
+  "collection": "5M22SJZQ5TS0P53BPPCJAJ2ER6",
+  "version": {
+    "scalar": "1.1",
+    "region": "localhost",
+    "created": "2026-12-17T00:17:47.851368334Z"
+  },
+  "mime": "text/plain",
+  "owner": "00000000000000000000000000",
+  "group": "00000000000000000000000000",
+  "permissions": 0,
+  "flags": 0,
+  "created": "2026-12-17T00:17:47.851368334Z",
+  "modified": "2026-12-17T00:17:47.851368334Z"
+}

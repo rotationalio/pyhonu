@@ -1,0 +1,22 @@
+{
+  "oid": "01KCDH9B8XQ0A1N7V5JZQ2R3T0",
+  "collection": "5M22SJZQ5TS0P53BPPCJAJ2ER6",
+  "version": {
+    "scalar": "1.1",
+    "region": "localhost",
+    "created": "2026-12-17T00:17:47.837742876Z"
+  },
+  "schema": {
+    "name": "duck",
+    "major": 1,
+    "minor": 2,
+    "patch": 3
+  },
+  "mime": "application/json",
+  "owner": "01KCDH9B8XQ0A1N7V5JZQ2R3S4",
+  "group": "01KCDH9B8XQ0A1N7V5JZQ2R3S5",
+  "permissions": 0,
+  "flags": 0,
+  "created": "2026-12-17T00:17:47.837742876Z",
+  "modified": "2026-12-17T00:17:47.837742876Z"
+}

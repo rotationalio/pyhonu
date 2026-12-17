@@ -5,15 +5,18 @@ replication to maintain consistency across multiple replicas. The HonuDB is inte
 to store documents and vectors for AI/ML workloads.
 """
 
-from .api import StatusReply
+from .api import CountReply, StatusReply
 from .dsn import DSN, TLSMode, parse_dsn
+from .mime import detect_mime
 from .client import Client, AsyncClient
+from .objects import Object, ObjectState
 from .metadata import (
     Field,
     Index,
     Scalar,
     Version,
     Database,
+    Metadata,
     FieldType,
     IndexType,
     Publisher,
@@ -77,6 +80,7 @@ __all__ = [
     "Compression",
     "CompressionAlgorithm",
     "ConfigurationError",
+    "CountReply",
     "Database",
     "Deleted",
     "DSN",
@@ -96,6 +100,7 @@ __all__ = [
     "InvalidRequest",
     "InvalidTimeout",
     "InvalidTLSMode",
+    "Metadata",
     "MutualTLSCertificate",
     "NameCharacter",
     "NameDigitStart",
@@ -103,6 +108,8 @@ __all__ = [
     "NoDatabase",
     "NotFound",
     "NotReady",
+    "Object",
+    "ObjectState",
     "Publisher",
     "RequestFailed",
     "RequestTimeout",
@@ -117,5 +124,6 @@ __all__ = [
     "UnknownDriver",
     "Version",
     "VersionMismatch",
+    "detect_mime",
     "parse_dsn",
 ]

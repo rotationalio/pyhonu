@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from honu.api import StatusReply
+from honu.api import CountReply, StatusReply
 from honu.exceptions import InvalidReply
 
 
@@ -60,4 +60,39 @@ def test_status_reply(data: dict[str, Any], expected: StatusReply):
 def test_status_reply_invalid(data: object, message: str):
     with pytest.raises(InvalidReply) as excinfo:
         StatusReply.from_json(data)
+    assert str(excinfo.value) == f"{InvalidReply.default_message}: {message}"
+
+
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        pytest.param({"count": 2}, 2, id="count"),
+        pytest.param({"count": 0}, 0, id="zero"),
+        pytest.param({"count": 1, "total": 3}, 1, id="unknown-field"),
+    ],
+)
+def test_count_reply(data: dict[str, Any], expected: int):
+    assert CountReply.from_json(data) == CountReply(count=expected)
+
+
+@pytest.mark.parametrize(
+    "data,message",
+    [
+        pytest.param([2], "expected an object", id="not-an-object"),
+        pytest.param({}, "count must be a non-negative integer", id="no-count"),
+        pytest.param(
+            {"count": "2"}, "count must be a non-negative integer", id="string"
+        ),
+        pytest.param(
+            {"count": 2.0}, "count must be a non-negative integer", id="float"
+        ),
+        pytest.param(
+            {"count": True}, "count must be a non-negative integer", id="bool"
+        ),
+        pytest.param({"count": -1}, "count must be a non-negative integer", id="neg"),
+    ],
+)
+def test_count_reply_invalid(data: object, message: str):
+    with pytest.raises(InvalidReply) as excinfo:
+        CountReply.from_json(data)
     assert str(excinfo.value) == f"{InvalidReply.default_message}: {message}"

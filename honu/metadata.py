@@ -1,6 +1,6 @@
 """
 The metadata types of a Honu replica, as defined in pkg/metadata of rotationalio/honu:
-databases, collections, and the types they are made of.
+databases, collections, objects, and the types they are made of.
 
 Each type decodes itself from the JSON of a reply with ``from_json`` and encodes itself
 for a request with ``to_json``. The types are frozen dataclasses; use
@@ -21,6 +21,7 @@ When encoding, fields that are None, empty, zero, or false are left out, as Go l
 out its omitempty fields; the replica treats a missing field as its zero value.
 """
 
+import re
 import base64
 import binascii
 
@@ -28,8 +29,16 @@ from enum import StrEnum
 from typing import Any, Self
 from datetime import UTC, datetime
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from collections.abc import Mapping, Callable
 
+from .api import (
+    HEADER_GROUP,
+    HEADER_OWNER,
+    HEADER_SCHEMA,
+    HEADER_CREATED,
+    HEADER_OBJECT_ID,
+)
 from .exceptions import InvalidReply
 
 __all__ = [
@@ -44,6 +53,7 @@ __all__ = [
     "FieldType",
     "Index",
     "IndexType",
+    "Metadata",
     "Publisher",
     "Scalar",
     "SchemaVersion",
@@ -56,6 +66,9 @@ ULID_LENGTH = 26
 
 # Go's zero time, which it sends for a time that is not set.
 ZERO_TIME_PREFIX = "0001-01-01T00:00:00"
+
+# The version of a schema in the Honu-Schema header: major.minor.patch.
+SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)", re.ASCII)
 
 type JSONObject = dict[str, Any]
 
@@ -150,6 +163,23 @@ class Scalar:
         if not (sep and pid.isdigit() and vid.isdigit()):
             raise invalid(f'a version scalar must be "pid.vid", not {value!r}')
         return cls(pid=int(pid), vid=int(vid))
+
+    def etag(self) -> str:
+        """
+        Returns the scalar as the strong entity tag of an object's version, such as
+        '"1.2"', for the If-Match header of an update.
+        """
+        return f'"{self}"'
+
+    @classmethod
+    def parse_etag(cls, value: str) -> Self:
+        """
+        Returns the scalar of an object's version from the ETag header of a reply,
+        such as '"1.2"', or raises InvalidReply.
+        """
+        if len(value) < 2 or value[0] != '"' or value[-1] != '"':
+            raise invalid(f'an ETag must be a quoted "pid.vid", not {value!r}')
+        return cls.parse(value[1:-1])
 
 
 @dataclass(frozen=True)
@@ -261,6 +291,27 @@ class SchemaVersion:
 
     def __str__(self) -> str:
         return f"{self.name} v{self.major}.{self.minor}.{self.patch}"
+
+    def header(self) -> str:
+        """
+        Returns the schema version as the Honu-Schema header of a request:
+        name@major.minor.patch, such as "duck@1.2.3".
+        """
+        return f"{self.name}@{self.major}.{self.minor}.{self.patch}"
+
+    @classmethod
+    def parse_header(cls, value: str) -> Self:
+        """
+        Returns the schema version from the Honu-Schema header of a reply, such as
+        "duck@1.2.3", or raises InvalidReply. The name may contain an @, since it is
+        split from the version at the last @.
+        """
+        name, sep, version = value.rpartition("@")
+        match = SEMVER.fullmatch(version)
+        if not (name and sep and match):
+            raise invalid(f'a schema must be "name@major.minor.patch", not {value!r}')
+        major, minor, patch = (int(number) for number in match.groups())
+        return cls(name=name, major=major, minor=minor, patch=patch)
 
     @classmethod
     def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
@@ -582,6 +633,135 @@ class Database:
 
 
 ##########################################################################
+## Objects
+##########################################################################
+
+
+@dataclass(frozen=True)
+class Metadata:
+    """
+    The metadata of a version of an object: the IDs of the object and its collection,
+    the version, the schema and MIME type of the document, and who may access it. The
+    replica assigns the IDs (unless the object ID is given when the object is
+    created), the version, and the times.
+
+    A deleted object's latest version is a tombstone, which keeps only the IDs, the
+    owner and group, and the times; ``is_tombstone`` and ``is_destroyed`` report it.
+    """
+
+    object_id: str | None = None
+    collection_id: str | None = None
+    version: Version | None = None
+    schema: SchemaVersion | None = None
+    mime: str = ""
+    owner: str | None = None
+    group: str | None = None
+    permissions: int = 0
+    acl: tuple[AccessControl, ...] = ()
+    write_regions: tuple[str, ...] = ()
+    publisher: Publisher | None = None
+    encryption: Encryption | None = None
+    compression: Compression | None = None
+    flags: int = 0
+    created: datetime | None = None
+    modified: datetime | None = None
+
+    @property
+    def is_tombstone(self) -> bool:
+        """
+        True if the version marks the object as deleted, including when it was
+        destroyed.
+        """
+        return self.version is not None and self.version.tombstone
+
+    @property
+    def is_destroyed(self) -> bool:
+        """
+        True if the version marks the object as destroyed: a tombstone written when
+        the object's earlier versions were removed.
+        """
+        version = self.version
+        return version is not None and version.tombstone and version.destroyed
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        reader = Reader(data, "metadata")
+        return cls(
+            object_id=reader.ulid("oid"),
+            collection_id=reader.ulid("collection"),
+            version=reader.object("version", Version.from_json),
+            schema=reader.object("schema", SchemaVersion.from_json),
+            mime=reader.string("mime"),
+            owner=reader.ulid("owner"),
+            group=reader.ulid("group"),
+            permissions=reader.integer("permissions"),
+            acl=reader.objects("acl", AccessControl.from_json),
+            write_regions=reader.strings("write_regions"),
+            publisher=reader.object("publisher", Publisher.from_json),
+            encryption=reader.object("encryption", Encryption.from_json),
+            compression=reader.object("compression", Compression.from_json),
+            flags=reader.integer("flags"),
+            created=reader.time("created"),
+            modified=reader.time("modified"),
+        )
+
+    @classmethod
+    def from_headers(cls, headers: Mapping[str, str], tombstone: bool = False) -> Self:
+        """
+        Returns the metadata that a replica sends as the headers of a reply to a
+        retrieve, or raises InvalidReply. The headers hold only part of the metadata:
+
+        - The object ID (Honu-Object-ID) and the version's scalar (ETag), which are
+          required.
+        - The MIME type (Content-Type), the schema (Honu-Schema), the owner and group
+          (Honu-Owner and Honu-Group), and when the object was created
+          (Honu-Created), if they are set.
+        - When the version was written (Last-Modified), to the second.
+
+        The other fields, including the collection ID, are not set. The headers'
+        names are case-insensitive if they are an httpx.Headers, as in a reply.
+
+        With tombstone, the headers are those of a 410 reply for a deleted object,
+        and describe its tombstone: the version is a tombstone, and the Content-Type
+        is that of the error, not a MIME type. The headers do not tell whether the
+        object was destroyed, so is_destroyed is False.
+        """
+        reader = HeaderReader(headers)
+        etag = reader.string("ETag", required=True)
+        schema = reader.string(HEADER_SCHEMA)
+        return cls(
+            object_id=reader.ulid(HEADER_OBJECT_ID, required=True),
+            version=Version(scalar=Scalar.parse_etag(etag), tombstone=tombstone),
+            schema=SchemaVersion.parse_header(schema) if schema else None,
+            mime="" if tombstone else reader.string("Content-Type"),
+            owner=reader.ulid(HEADER_OWNER),
+            group=reader.ulid(HEADER_GROUP),
+            created=reader.time(HEADER_CREATED),
+            modified=reader.http_date("Last-Modified"),
+        )
+
+    def to_json(self) -> JSONObject:
+        return compact(
+            oid=self.object_id,
+            collection=self.collection_id,
+            version=self.version.to_json() if self.version else None,
+            schema=self.schema.to_json() if self.schema else None,
+            mime=self.mime,
+            owner=self.owner,
+            group=self.group,
+            permissions=self.permissions,
+            acl=[acl.to_json() for acl in self.acl],
+            write_regions=list(self.write_regions),
+            publisher=self.publisher.to_json() if self.publisher else None,
+            encryption=self.encryption.to_json() if self.encryption else None,
+            compression=self.compression.to_json() if self.compression else None,
+            flags=self.flags,
+            created=encode_time(self.created),
+            modified=encode_time(self.modified),
+        )
+
+
+##########################################################################
 ## JSON helpers
 ##########################################################################
 
@@ -691,6 +871,51 @@ class Reader:
         if not isinstance(value, list):
             raise self.error(key, "must be a list")
         return value
+
+
+class HeaderReader:
+    """
+    Reads the headers of a reply, raising InvalidReply, which names the header, if a
+    header is not valid. A missing or empty header is not set unless it is required.
+    """
+
+    def __init__(self, headers: Mapping[str, str]) -> None:
+        self.headers = headers
+
+    def error(self, key: str, issue: str) -> InvalidReply:
+        return invalid(f"the {key} header {issue}")
+
+    def string(self, key: str, required: bool = False) -> str:
+        value = self.headers.get(key, "").strip()
+        if not value and required:
+            raise self.error(key, "is required")
+        return value
+
+    def ulid(self, key: str, required: bool = False) -> str | None:
+        value = self.string(key, required)
+        if value in ("", ZERO_ULID):
+            return None
+        if len(value) != ULID_LENGTH:
+            raise self.error(key, "must be a ULID of 26 characters")
+        return value
+
+    def time(self, key: str) -> datetime | None:
+        # An RFC 3339 time, read as Reader.time reads the times of JSON replies.
+        value = self.string(key)
+        try:
+            return Reader({key: value}, "headers").time(key)
+        except InvalidReply as err:
+            raise self.error(key, "must be an RFC 3339 time") from err
+
+    def http_date(self, key: str) -> datetime | None:
+        value = self.string(key)
+        if not value:
+            return None
+        try:
+            parsed = parsedate_to_datetime(value)
+        except (TypeError, ValueError) as err:
+            raise self.error(key, "must be an HTTP date") from err
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def invalid(issue: str) -> InvalidReply:

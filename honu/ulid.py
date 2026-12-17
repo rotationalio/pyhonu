@@ -1,5 +1,6 @@
 """
-Generate ULIDs, the sortable unique identifiers that Honu uses for request IDs.
+Generate and check ULIDs, the sortable unique identifiers that Honu uses for the IDs
+of requests and objects.
 
 A ULID is 128 bits: a 48-bit timestamp in milliseconds since the Unix epoch, followed
 by 80 random bits, written as 26 characters of Crockford's base32
@@ -10,7 +11,7 @@ order they were generated.
 import time
 import secrets
 
-__all__ = ["new_ulid"]
+__all__ = ["is_ulid", "new_ulid"]
 
 # Crockford's base32 alphabet, which leaves out I, L, O, and U.
 # cspell:disable-next-line
@@ -34,3 +35,15 @@ def new_ulid(timestamp_ms: int | None = None) -> str:
 
     # 26 characters of 5 bits each hold 130 bits, so the first holds only 3.
     return "".join(ENCODING[(value >> shift) & 0x1F] for shift in range(125, -1, -5))
+
+
+def is_ulid(value: str) -> bool:
+    """
+    Returns True if the value is a ULID: 26 characters of Crockford's base32, in any
+    case, whose first character is at most 7 (since it holds only 3 bits).
+    """
+    return (
+        len(value) == 26
+        and value[0] <= "7"
+        and all(char in ENCODING for char in value.upper())
+    )

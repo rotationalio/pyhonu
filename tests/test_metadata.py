@@ -1,8 +1,8 @@
 """
 Test the metadata types: decoding the JSON that a replica sends (tests/testdata/
-collections holds replies of a v0.7.0 replica, and tests/testdata/databases holds
-replies of a v0.8.0 replica and the database fixture of the Go tests), encoding them
-for requests, and rejecting replies that are not valid.
+collections holds replies of a v0.7.0 replica; tests/testdata/databases and
+tests/testdata/objects hold replies of a v0.8.0 replica and the fixtures of the Go
+tests), encoding them for requests, and rejecting replies that are not valid.
 """
 
 import json
@@ -11,6 +11,7 @@ from typing import Any
 from pathlib import Path
 from datetime import UTC, datetime, timezone, timedelta
 
+import httpx
 import pytest
 
 from honu.metadata import (
@@ -19,6 +20,7 @@ from honu.metadata import (
     Scalar,
     Version,
     Database,
+    Metadata,
     FieldType,
     IndexType,
     Publisher,
@@ -35,6 +37,11 @@ from honu.exceptions import InvalidReply
 TESTDATA = Path(__file__).parent / "testdata"
 COLLECTIONS = TESTDATA / "collections"
 DATABASES = TESTDATA / "databases"
+OBJECTS = TESTDATA / "objects"
+
+# The IDs of the objects that a v0.8.0 replica created in tests/testdata/objects.
+OBJECT_ID = "01KCDH9B8XQ0A1N7V5JZQ2R3T0"
+COLLECTION_ID = "5M22SJZQ5TS0P53BPPCJAJ2ER6"
 
 
 def load(name: str, folder: Path = COLLECTIONS) -> Any:  # noqa: ANN401 (any JSON)
@@ -197,6 +204,71 @@ def test_schema_version_str():
     assert str(SchemaVersion("duck", 1, 2, 3)) == "duck v1.2.3"
 
 
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        pytest.param("duck@1.2.3", SchemaVersion("duck", 1, 2, 3), id="schema"),
+        pytest.param("duck@0.0.0", SchemaVersion("duck"), id="zero"),
+        pytest.param(
+            "user@example@10.20.30",
+            SchemaVersion("user@example", 10, 20, 30),
+            id="at-in-name",
+        ),
+    ],
+)
+def test_schema_version_header(value: str, expected: SchemaVersion):
+    assert SchemaVersion.parse_header(value) == expected
+    assert expected.header() == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("duck", id="no-version"),
+        pytest.param("@1.2.3", id="no-name"),
+        pytest.param("duck@", id="empty-version"),
+        pytest.param("duck@1.2", id="two-numbers"),
+        pytest.param("duck@1.2.3.4", id="four-numbers"),
+        pytest.param("duck@v1.2.3", id="v-prefix"),
+        pytest.param("duck@1.-2.3", id="negative"),
+        pytest.param("duck v1.2.3", id="str-format"),
+        pytest.param("duck@\u0661.2.3", id="non-ascii-digit"),
+    ],
+)
+def test_schema_version_header_invalid(value: str):
+    with pytest.raises(InvalidReply, match="name@major.minor.patch"):
+        SchemaVersion.parse_header(value)
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        pytest.param('"1.2"', Scalar(1, 2), id="etag"),
+        pytest.param('"42.1000"', Scalar(42, 1000), id="large"),
+    ],
+)
+def test_scalar_etag(value: str, expected: Scalar):
+    assert Scalar.parse_etag(value) == expected
+    assert expected.etag() == value
+
+
+@pytest.mark.parametrize(
+    "value,message",
+    [
+        pytest.param("", "an ETag must be a quoted", id="empty"),
+        pytest.param('"', "an ETag must be a quoted", id="one-quote"),
+        pytest.param("1.2", "an ETag must be a quoted", id="unquoted"),
+        pytest.param('W/"1.2"', "an ETag must be a quoted", id="weak"),
+        pytest.param('"1"', "a version scalar must be", id="no-vid"),
+        pytest.param('""', "a version scalar must be", id="empty-quotes"),
+    ],
+)
+def test_scalar_etag_invalid(value: str, message: str):
+    with pytest.raises(InvalidReply, match=message):
+        Scalar.parse_etag(value)
+
+
 def test_collection_str_without_name():
     assert str(Collection(id="5M22SJZQ5TS0P53BPPCJAJ2ER6")) == (
         "5M22SJZQ5TS0P53BPPCJAJ2ER6"
@@ -263,6 +335,129 @@ def test_database_str_without_name():
         "5FJZAP7ZR45VWHW37SFJ7R8Z8G"
     )
     assert str(Database()) == ""
+
+
+def test_metadata_full():
+    """
+    The object metadata fixture of the Go tests (pkg/metadata/testdata/metadata.json).
+    """
+    created = datetime(2024, 11, 30, 10, 29, 59, tzinfo=UTC)
+    metadata = Metadata.from_json(load("full.json", OBJECTS))
+    assert metadata == Metadata(
+        object_id="01JDYY8VJHHXJKVD5RF5W7R8A3",
+        collection_id="01JDYY8VJHHXJKVD5RF5WYQ32A",
+        version=Version(
+            scalar=Scalar(8, 12),
+            region="gcp-us-central-1a",
+            parent=Scalar(3, 11),
+            created=created,
+        ),
+        schema=SchemaVersion(name="Comment", major=1, minor=3, patch=0),
+        mime="application/json",
+        owner="01JDYY8VJHHXJKVD5RF5W7MQ15",
+        group="01JDYY94S6D3W15CYXQTSRPRNB",
+        permissions=23,
+        acl=(
+            AccessControl(client_id="01JDZ1C8PFCTTFH0NYYQPRJYZ3", permissions=84),
+            AccessControl(client_id="01JDYY8VJHHXJKVD5RF5W7MQ15", permissions=76),
+        ),
+        write_regions=("gcp-us-central-1a",),
+        publisher=Publisher(
+            publisher_id="01JDZ187FNTJANGYVSBKEAQ0RT",
+            client_id="01JDZ18DE4RH4N3TWY7QRPTCYX",
+            ipaddr="10.42.10.123",
+            user_agent="PyHonu v1",
+        ),
+        encryption=Encryption.from_json(load("full.json", OBJECTS)["encryption"]),
+        compression=Compression(algorithm=CompressionAlgorithm.GZIP, level=9),
+        flags=42,
+        created=created,
+        modified=created,
+    )
+    assert metadata.encryption is not None
+    assert metadata.encryption.encryption_algorithm == EncryptionAlgorithm.AES256_GCM
+    assert not metadata.is_tombstone
+    assert not metadata.is_destroyed
+
+
+def test_metadata_created():
+    """
+    An object created with a schema, an owner, and a group by a v0.8.0 replica.
+    """
+    created = datetime(2026, 12, 17, 0, 17, 47, 837742, tzinfo=UTC)
+    metadata = Metadata.from_json(load("created.json", OBJECTS))
+    assert metadata == Metadata(
+        object_id=OBJECT_ID,
+        collection_id=COLLECTION_ID,
+        version=Version(scalar=Scalar(1, 1), region="localhost", created=created),
+        schema=SchemaVersion(name="duck", major=1, minor=2, patch=3),
+        mime="application/json",
+        owner="01KCDH9B8XQ0A1N7V5JZQ2R3S4",
+        group="01KCDH9B8XQ0A1N7V5JZQ2R3S5",
+        created=created,
+        modified=created,
+    )
+
+
+def test_metadata_minimal():
+    """
+    An object created with only a document and its MIME type has the zero ULID as
+    its owner and group, which are None, and no schema.
+    """
+    metadata = Metadata.from_json(load("minimal.json", OBJECTS))
+    assert metadata.object_id == "01MA0NSETB3PRS81YRQR89GBYH"
+    assert metadata.collection_id == COLLECTION_ID
+    assert metadata.mime == "text/plain"
+    assert metadata.schema is None
+    assert metadata.owner is None
+    assert metadata.group is None
+    assert metadata.version is not None
+    assert metadata.version.parent is None
+
+
+def test_metadata_updated():
+    """
+    An update writes a new version whose parent is the version it replaced, and
+    keeps the time the object was created.
+    """
+    created = Metadata.from_json(load("created.json", OBJECTS))
+    updated = Metadata.from_json(load("updated.json", OBJECTS))
+    modified = datetime(2026, 12, 17, 0, 17, 47, 863902, tzinfo=UTC)
+    assert updated.version == Version(
+        scalar=Scalar(1, 2),
+        region="localhost",
+        parent=Scalar(1, 1),
+        created=modified,
+    )
+    assert updated.created == created.created
+    assert updated.modified == modified
+
+
+@pytest.mark.parametrize(
+    "version,tombstone,destroyed",
+    [
+        pytest.param(None, False, False, id="no-version"),
+        pytest.param(Version(Scalar(1, 1)), False, False, id="live"),
+        pytest.param(Version(Scalar(1, 2), tombstone=True), True, False, id="deleted"),
+        pytest.param(
+            Version(Scalar(1, 3), tombstone=True, destroyed=True),
+            True,
+            True,
+            id="destroyed",
+        ),
+        pytest.param(
+            Version(Scalar(1, 3), destroyed=True), False, False, id="destroyed-only"
+        ),
+    ],
+)
+def test_metadata_tombstone(version: Version | None, tombstone: bool, destroyed: bool):
+    """
+    A destroy marker is a tombstone with the destroyed flag; as in Go, the flag alone
+    does not make a version a tombstone.
+    """
+    metadata = Metadata(version=version)
+    assert metadata.is_tombstone is tombstone
+    assert metadata.is_destroyed is destroyed
 
 
 ##########################################################################
@@ -355,6 +550,27 @@ def test_collection_invalid(data: Any, message: str):  # noqa: ANN401 (any JSON 
 def test_database_invalid(data: Any, message: str):  # noqa: ANN401 (any JSON value)
     with pytest.raises(InvalidReply, match="could not decode the reply") as info:
         Database.from_json(data)
+    assert message in str(info.value)
+
+
+@pytest.mark.parametrize(
+    "data,message",
+    [
+        pytest.param(None, "metadata must be an object", id="null"),
+        pytest.param({"oid": "abc"}, "metadata.oid must be a ULID", id="oid"),
+        pytest.param(
+            {"collection": 1}, "metadata.collection must be a string", id="collection"
+        ),
+        pytest.param({"mime": 1}, "metadata.mime must be a string", id="mime"),
+        pytest.param(
+            {"schema": "duck@1.2.3"}, "schema must be an object", id="schema-header"
+        ),
+        pytest.param({"flags": 1.5}, "metadata.flags must be an integer", id="flags"),
+    ],
+)
+def test_metadata_invalid(data: Any, message: str):  # noqa: ANN401 (any JSON value)
+    with pytest.raises(InvalidReply, match="could not decode the reply") as info:
+        Metadata.from_json(data)
     assert message in str(info.value)
 
 
@@ -497,3 +713,152 @@ def test_index_to_json():
         },
     }
     assert Index.from_json(index.to_json()) == index
+
+
+def test_metadata_round_trip():
+    """
+    The Go fixture encodes back to the same JSON, with the object and collection IDs
+    under the keys "oid" and "collection".
+    """
+    data = load("full.json", OBJECTS)
+    assert Metadata.from_json(data).to_json() == data
+
+
+def test_metadata_to_json_unset():
+    """
+    Unset fields are left out, as are the zero owner and group of a minimal object.
+    """
+    assert Metadata().to_json() == {}
+    assert Metadata.from_json(load("minimal.json", OBJECTS)).to_json() == {
+        "oid": "01MA0NSETB3PRS81YRQR89GBYH",
+        "collection": COLLECTION_ID,
+        "version": {
+            "scalar": "1.1",
+            "region": "localhost",
+            "created": "2026-12-17T00:17:47.851368Z",
+        },
+        "mime": "text/plain",
+        "created": "2026-12-17T00:17:47.851368Z",
+        "modified": "2026-12-17T00:17:47.851368Z",
+    }
+
+
+##########################################################################
+## Metadata from headers
+##########################################################################
+
+# The headers of a v0.8.0 replica's reply to a retrieve.
+HEADERS = {
+    "Content-Type": "application/json",
+    "ETag": '"1.2"',
+    "Honu-Created": "2026-12-17T00:17:47.837742876Z",
+    "Honu-Group": "01KCDH9B8XQ0A1N7V5JZQ2R3S5",
+    "Honu-Object-ID": OBJECT_ID,
+    "Honu-Owner": "01KCDH9B8XQ0A1N7V5JZQ2R3S4",
+    "Honu-Schema": "duck@1.2.3",
+    "Last-Modified": "Thu, 17 Dec 2026 00:17:47 GMT",
+}
+
+
+def test_metadata_from_headers():
+    metadata = Metadata.from_headers(httpx.Headers(HEADERS))
+    assert metadata == Metadata(
+        object_id=OBJECT_ID,
+        version=Version(Scalar(1, 2)),
+        schema=SchemaVersion("duck", 1, 2, 3),
+        mime="application/json",
+        owner="01KCDH9B8XQ0A1N7V5JZQ2R3S4",
+        group="01KCDH9B8XQ0A1N7V5JZQ2R3S5",
+        created=datetime(2026, 12, 17, 0, 17, 47, 837742, tzinfo=UTC),
+        modified=datetime(2026, 12, 17, 0, 17, 47, tzinfo=UTC),
+    )
+
+
+def test_metadata_from_headers_minimal():
+    """
+    An object without a schema, owner, or group has no headers for them; the
+    replica's reply has only these.
+    """
+    headers = httpx.Headers(
+        {
+            "content-type": "text/plain",
+            "etag": '"1.1"',
+            "honu-object-id": OBJECT_ID,
+        }
+    )
+    assert Metadata.from_headers(headers) == Metadata(
+        object_id=OBJECT_ID, version=Version(Scalar(1, 1)), mime="text/plain"
+    )
+
+
+def test_metadata_from_headers_zero_owner():
+    headers = {**HEADERS, "Honu-Owner": "0" * 26, "Honu-Group": ""}
+    metadata = Metadata.from_headers(headers)
+    assert metadata.owner is None
+    assert metadata.group is None
+
+
+@pytest.mark.parametrize(
+    "key,value,message",
+    [
+        pytest.param("ETag", "", "the ETag header is required", id="no-etag"),
+        pytest.param("ETag", "1.2", "an ETag must be a quoted", id="etag"),
+        pytest.param(
+            "Honu-Object-ID", "", "the Honu-Object-ID header is required", id="no-oid"
+        ),
+        pytest.param(
+            "Honu-Object-ID",
+            "mallard",
+            "the Honu-Object-ID header must be a ULID",
+            id="oid",
+        ),
+        pytest.param(
+            "Honu-Owner", "me", "the Honu-Owner header must be a ULID", id="owner"
+        ),
+        pytest.param("Honu-Schema", "duck", "name@major.minor.patch", id="schema"),
+        pytest.param(
+            "Honu-Created",
+            "yesterday",
+            "the Honu-Created header must be an RFC 3339 time",
+            id="created",
+        ),
+        pytest.param(
+            "Last-Modified",
+            "yesterday",
+            "the Last-Modified header must be an HTTP date",
+            id="modified",
+        ),
+    ],
+)
+def test_metadata_from_headers_invalid(key: str, value: str, message: str):
+    with pytest.raises(InvalidReply, match="could not decode the reply") as info:
+        Metadata.from_headers({**HEADERS, key: value})
+    assert message in str(info.value)
+
+
+def test_metadata_from_headers_naive_date():
+    """
+    An HTTP date with -0000 as its zone has no zone, and is read as UTC.
+    """
+    headers = {**HEADERS, "Last-Modified": "Thu, 17 Dec 2026 00:17:47 -0000"}
+    modified = Metadata.from_headers(headers).modified
+    assert modified == datetime(2026, 12, 17, 0, 17, 47, tzinfo=UTC)
+
+
+def test_metadata_from_tombstone_headers():
+    """
+    The headers of a 410 reply describe the tombstone of a deleted object; their
+    Content-Type is that of the error reply, not a MIME type.
+    """
+    headers = {
+        **HEADERS,
+        "Content-Type": "application/json; charset=utf-8",
+        "ETag": '"1.3"',
+    }
+    del headers["Honu-Schema"]
+    tombstone = Metadata.from_headers(headers, tombstone=True)
+    assert tombstone.version == Version(Scalar(1, 3), tombstone=True)
+    assert tombstone.mime == ""
+    assert tombstone.object_id == OBJECT_ID
+    assert tombstone.is_tombstone
+    assert not tombstone.is_destroyed

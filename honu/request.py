@@ -22,9 +22,13 @@ import httpx
 from .api import Decodable, StatusReply
 from .dsn import DSN, quoted
 from .ulid import new_ulid
+from .objects import Object, ObjectState
+from .metadata import Metadata
 from .exceptions import (
     JSON,
+    Deleted,
     InvalidReply,
+    InvalidRequest,
     InvalidTimeout,
     UnexpectedContentType,
     error_from_reply,
@@ -35,6 +39,8 @@ __all__ = [
     "build_request",
     "check_reply",
     "decode_format",
+    "decode_object",
+    "decode_object_state",
     "decode_reply",
     "decode_status",
     "encode_format",
@@ -112,31 +118,50 @@ def build_request(
     path: str,
     *,
     data: object = None,
+    document: bytes | None = None,
+    mime: str = "",
     params: Mapping[str, str] | None = None,
+    headers: Mapping[str, str] | None = None,
     reply: type[Decodable] | None = None,
     request_id: str | None = None,
 ) -> httpx.Request:
     """
-    Returns a request to the path at the endpoint, with the data (if it is not None)
-    encoded as its body, and the headers of the Go client: the User-Agent, the format
-    the reply is accepted in, the accepted language, the Content-Type of the body, and
-    the request ID, which is a new ULID unless one is given.
+    Returns a request to the path at the endpoint, with the headers of the Go client:
+    the User-Agent, the format the reply is accepted in, the accepted language, the
+    Content-Type of the body, and the request ID, which is a new ULID unless one is
+    given. The extra headers are added to these.
+
+    The body is either the data (if it is not None) encoded in the client's format,
+    or a document sent as it is, whose Content-Type is its MIME type. A document
+    without a MIME type is sent without a Content-Type, which the replica rejects.
     """
-    headers = {
+    if data is not None and document is not None:
+        raise InvalidRequest(
+            f"{InvalidRequest.default_message}: a request has data or a document"
+        )
+
+    request_headers = {
         "User-Agent": user_agent(),
         "Accept": decode_format(reply),
         "Accept-Language": ACCEPT_LANGUAGE,
         REQUEST_ID_HEADER: request_id or new_ulid(),
+        **(headers or {}),
     }
 
     content = None
     if data is not None:
         content_type = encode_format(data)
         content = encode(content_type, data)
-        headers["Content-Type"] = content_type
+        request_headers["Content-Type"] = content_type
+    elif document is not None:
+        content = document
+        if mime:
+            request_headers["Content-Type"] = mime
 
     url = httpx.URL(endpoint).join(path)
-    return httpx.Request(method, url, params=params, headers=headers, content=content)
+    return httpx.Request(
+        method, url, params=params, headers=request_headers, content=content
+    )
 
 
 def encode(media_type: str, data: object) -> bytes:
@@ -149,15 +174,32 @@ def encode(media_type: str, data: object) -> bytes:
 def check_reply(response: httpx.Response) -> None:
     """
     Raises the APIError for a reply whose status code is not 2xx, with the message and
-    details of the server's error reply (see error_from_reply). The body of the reply
-    must have been read.
+    details of the server's error reply (see error_from_reply), and for 410 the
+    tombstone that its headers describe. The body of the reply must have been read.
     """
     if not response.is_success:
-        raise error_from_reply(
+        error = error_from_reply(
             response.status_code,
             response.content,
             response.headers.get("Content-Type"),
         )
+        if isinstance(error, Deleted):
+            error.tombstone = read_tombstone(response.headers)
+        raise error
+
+
+def read_tombstone(headers: httpx.Headers) -> Metadata | None:
+    """
+    Returns the tombstone that the headers of a 410 reply describe, or None if they
+    do not describe one (they have no ETag) or are not valid, so that the Deleted
+    error is raised either way.
+    """
+    if "ETag" not in headers:
+        return None
+    try:
+        return Metadata.from_headers(headers, tombstone=True)
+    except InvalidReply:
+        return None
 
 
 def decode_reply[D: Decodable](response: httpx.Response, reply: type[D]) -> D:
@@ -227,6 +269,38 @@ def decode_status(response: httpx.Response) -> StatusReply:
     if response.status_code not in (200, 503):
         check_reply(response)
     return decode_reply(response, StatusReply)
+
+
+def decode_object(response: httpx.Response) -> Object:
+    """
+    Returns the object in the reply to a retrieve: the body is the document, and the
+    headers hold part of its metadata (see Metadata.from_headers). Raises the
+    APIError of a reply whose status code is not 2xx, and InvalidReply if the
+    headers are not valid.
+    """
+    check_reply(response)
+    return Object(
+        metadata=Metadata.from_headers(response.headers), data=response.content
+    )
+
+
+def decode_object_state(response: httpx.Response) -> ObjectState:
+    """
+    Returns the state of an object from the reply to a HEAD request, as in the Go
+    client: 200 is a live object, 410 is a deleted (or destroyed) object, and 404 is
+    an object that was never stored, or a collection that does not exist. Any other
+    status code raises its APIError, with the standard text for the code, since a
+    reply to HEAD has no body.
+    """
+    match response.status_code:
+        case 200:
+            return ObjectState.LIVE
+        case 410:
+            return ObjectState.DELETED
+        case 404:
+            return ObjectState.NOT_FOUND
+        case status_code:
+            raise error_from_reply(status_code, b"", None)
 
 
 def media_type(content_type: str) -> str:

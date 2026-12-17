@@ -30,6 +30,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
+    "filetype>=1.2.0",
     "httpx[http2]>=0.28",
     "msgpack>=1.1",
     "truststore>=0.10",

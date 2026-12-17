@@ -75,6 +75,45 @@ with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
 
 Collections are frozen dataclasses: to change one, make a new one with `dataclasses.replace`. `create_collection` takes a name or a `honu.Collection` with more metadata. Creating a collection that exists raises `honu.AlreadyExists`, and a collection that does not exist raises `honu.NotFound`.
 
+### Objects
+
+An object is a document stored in a collection, as bytes, with its MIME type. Every write makes a new version of the object, and each version has metadata: the object's ID, the version, the MIME type, and the schema, owner, and group, if they are set.
+
+```python
+with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
+    # Store a document; the replica assigns the object's ID and first version
+    meta = client.create_object("ducks", b'{"name": "Mallard"}')
+    print(meta.object_id, meta.version.scalar, meta.mime)  # ... 1.1 application/json
+
+    # Retrieve the document and its metadata
+    obj = client.retrieve_object("ducks", meta.object_id)
+    duck = json.loads(obj.data)
+
+    # Write a new version, only if no one else has written one since
+    meta = client.update_object(
+        "ducks", meta.object_id, b'{"name": "Teal"}', expected=meta.version.scalar
+    )
+
+    print(client.count_objects("ducks"))  # 1
+
+    # Delete the object, keeping its versions, or destroy it and its versions
+    client.delete_object("ducks", meta.object_id)
+    client.destroy_object("ducks", meta.object_id)
+```
+
+The client detects a document's MIME type unless you give one: a JSON object or array is `application/json`, other UTF-8 text is `text/plain; charset=utf-8`, and binary formats such as PNG and PDF are recognized by their first bytes. Pass the type as the third argument, such as `"text/csv"`, when the detected type is not the one you want. `create_object` and `update_object` also take the `schema` (a `honu.SchemaVersion`), `owner`, and `group` as keyword arguments, and `create_object` takes the `object_id` to store the object under.
+
+Object IDs are ULIDs, such as `01KCDH9B8XQ0A1N7V5JZQ2R3T0`, and the client raises `honu.InvalidRequest` for any other ID without sending a request. The other errors come from the replica:
+
+| Error | When |
+| --- | --- |
+| `honu.AlreadyExists` | An object with the ID is live. |
+| `honu.NotFound` | The object or the collection does not exist, or is already deleted when deleting it. |
+| `honu.Deleted` | The object was deleted. Its `tombstone` has the metadata of the deleting version, when the replica sends it. |
+| `honu.VersionMismatch` | The latest version is not the `expected` version of an update. |
+
+`retrieve_object` reads the metadata from the reply's headers, which do not include all of it, such as the collection ID. Use `retrieve_metadata` for all of it. To check an object without reading it, `object_exists` returns `honu.ObjectState.LIVE`, `DELETED`, or `NOT_FOUND`.
+
 ### TLS
 
 The client speaks only HTTP/2, and uses TLS 1.3 or later in every mode except `disable`. The `tlsmode` option sets how it connects:

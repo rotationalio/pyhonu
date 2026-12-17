@@ -14,6 +14,7 @@ import honu
 
 from honu.api import StatusReply
 from honu.ulid import new_ulid
+from honu.objects import ObjectState
 from honu.request import (
     backoff,
     user_agent,
@@ -21,12 +22,16 @@ from honu.request import (
     decode_reply,
     build_request,
     decode_format,
+    decode_object,
     encode_format,
+    decode_object_state,
 )
 from honu.exceptions import (
+    Deleted,
     APIError,
     NotFound,
     InvalidReply,
+    InvalidRequest,
     ServiceUnavailable,
     UnexpectedContentType,
 )
@@ -88,6 +93,50 @@ def test_build_request_with_data():
     assert request.headers["Content-Type"] == "application/json"
     assert json.loads(request.content) == data
     assert request.headers["Content-Length"] == str(len(request.content))
+
+
+@pytest.mark.parametrize(
+    "document,mime",
+    [
+        pytest.param(b'{"name": "Mallard"}', "application/json", id="json"),
+        pytest.param("quack 🦆".encode(), "text/plain; charset=utf-8", id="text"),
+        pytest.param(b"\x00\xff", "application/octet-stream", id="binary"),
+        pytest.param(b"", "text/plain", id="empty"),
+    ],
+)
+def test_build_request_with_document(document: bytes, mime: str):
+    """
+    A document is sent as it is, with its MIME type as the Content-Type.
+    """
+    request = build_request(
+        ENDPOINT, "POST", "/v1/db/reef/clct/ducks/obj", document=document, mime=mime
+    )
+    assert request.content == document
+    assert request.headers["Content-Type"] == mime
+    assert request.headers["Content-Length"] == str(len(document))
+
+
+def test_build_request_with_document_without_mime():
+    """
+    A document without a MIME type has no Content-Type, so the replica rejects it.
+    """
+    request = build_request(ENDPOINT, "POST", "/obj", document=b"quack")
+    assert request.content == b"quack"
+    assert "Content-Type" not in request.headers
+
+
+def test_build_request_with_data_and_document():
+    with pytest.raises(InvalidRequest, match="a request has data or a document"):
+        build_request(ENDPOINT, "POST", "/obj", data={}, document=b"quack")
+
+
+def test_build_request_with_headers():
+    request = build_request(
+        ENDPOINT, "PUT", "/obj", headers={"If-Match": '"1.2"', "Honu-Owner": "me"}
+    )
+    assert request.headers["If-Match"] == '"1.2"'
+    assert request.headers["Honu-Owner"] == "me"
+    assert request.headers["Accept"] == "application/json"
 
 
 def test_build_request_with_params():
@@ -253,3 +302,99 @@ def test_backoff_max_interval():
 def test_backoff_random():
     for delay, interval in zip(backoff(), [0.5, 0.75, 1.125, 1.6875], strict=False):
         assert interval * 0.5 <= delay <= interval * 1.5
+
+
+@pytest.mark.parametrize(
+    "status,state",
+    [
+        pytest.param(200, ObjectState.LIVE, id="live"),
+        pytest.param(410, ObjectState.DELETED, id="deleted"),
+        pytest.param(404, ObjectState.NOT_FOUND, id="not-found"),
+    ],
+)
+def test_decode_object_state(status: int, state: ObjectState):
+    assert decode_object_state(httpx.Response(status)) is state
+
+
+@pytest.mark.parametrize(
+    "status,cls,message",
+    [
+        pytest.param(204, APIError, "[204] No Content", id="no-content"),
+        pytest.param(400, APIError, "[400] Bad Request", id="bad-request"),
+        pytest.param(
+            503, ServiceUnavailable, "[503] Service Unavailable", id="unavailable"
+        ),
+    ],
+)
+def test_decode_object_state_error(status: int, cls: type[APIError], message: str):
+    """
+    As in the Go client, any other status raises its APIError with the standard
+    text, since a reply to HEAD has no body.
+    """
+    with pytest.raises(cls) as info:
+        decode_object_state(httpx.Response(status))
+    assert type(info.value) is cls
+    assert info.value.status_code == status
+    assert str(info.value) == message
+
+
+def test_decode_object():
+    headers = {
+        "Content-Type": "text/plain",
+        "ETag": '"1.1"',
+        "Honu-Object-ID": new_ulid(),
+    }
+    obj = decode_object(httpx.Response(200, headers=headers, content=b"quack"))
+    assert obj.data == b"quack"
+    assert obj.metadata.mime == "text/plain"
+
+
+def test_decode_object_error():
+    reply = httpx.Response(
+        410, json={"success": False, "error": "object has been deleted"}
+    )
+    with pytest.raises(APIError, match="object has been deleted"):
+        decode_object(reply)
+
+
+# The headers of a 410 reply to a retrieve of a deleted object.
+TOMBSTONE_HEADERS = {
+    "Content-Type": "application/json; charset=utf-8",
+    "ETag": '"1.3"',
+    "Honu-Created": "2026-12-17T00:17:47.837742876Z",
+    "Honu-Object-ID": "01KCDH9B8XQ0A1N7V5JZQ2R3T0",
+    "Last-Modified": "Thu, 17 Dec 2026 00:17:52 GMT",
+}
+DELETED = {"success": False, "error": "object has been deleted"}
+
+
+def test_check_reply_tombstone():
+    reply = httpx.Response(410, headers=TOMBSTONE_HEADERS, json=DELETED)
+    with pytest.raises(Deleted, match="object has been deleted") as info:
+        check_reply(reply)
+    tombstone = info.value.tombstone
+    assert tombstone is not None
+    assert tombstone.object_id == "01KCDH9B8XQ0A1N7V5JZQ2R3T0"
+    assert tombstone.is_tombstone
+    assert tombstone.version is not None
+    assert str(tombstone.version.scalar) == "1.3"
+    assert tombstone.mime == ""
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        pytest.param({}, id="no-headers"),
+        pytest.param({**TOMBSTONE_HEADERS, "ETag": "1.3"}, id="invalid-etag"),
+        pytest.param({**TOMBSTONE_HEADERS, "Honu-Object-ID": ""}, id="no-object-id"),
+    ],
+)
+def test_check_reply_no_tombstone(headers: dict[str, str]):
+    """
+    A 410 reply without a valid tombstone, such as the reply to an update, still
+    raises Deleted, without a tombstone.
+    """
+    reply = httpx.Response(410, headers=headers, json=DELETED)
+    with pytest.raises(Deleted) as info:
+        check_reply(reply)
+    assert info.value.tombstone is None
