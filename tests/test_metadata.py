@@ -13,7 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from honu.lani import Timestamp
+from honu.lani import Decoder, Encoder, Timestamp, marshal, unmarshal
 from honu.metadata import (
     Field,
     Index,
@@ -32,9 +32,15 @@ from honu.metadata import (
     SchemaVersion,
     EncryptionAlgorithm,
     CompressionAlgorithm,
+    decode_list,
+    decode_regions,
 )
 from honu.exceptions import InvalidReply
-from honu.lani.exceptions import LaniUnknownCode
+from honu.lani.exceptions import (
+    LaniTruncated,
+    LaniUnknownCode,
+    LaniInvalidIPAddress,
+)
 
 TESTDATA = Path(__file__).parent / "testdata"
 COLLECTIONS = TESTDATA / "collections"
@@ -922,3 +928,102 @@ def test_lani_enum_codes_complete(cls: type[LaniEnum]):
     codes = [member.code for member in cls]
     assert len(set(codes)) == len(codes)
     assert all(0 <= code <= 255 for code in codes)
+
+
+##########################################################################
+## Lani
+##########################################################################
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(Metadata(), id="metadata"),
+        pytest.param(Collection(), id="collection"),
+        pytest.param(Database(), id="database"),
+        pytest.param(Index(name="by_name"), id="index"),
+        pytest.param(Encryption(), id="encryption"),
+        pytest.param(Publisher(), id="publisher"),
+    ],
+)
+def test_lani_unset_fields(value: Any):  # noqa: ANN401 (any model)
+    """
+    Unset ULIDs, times, algorithms, and structs round trip as None, as Go's zero
+    values do.
+    """
+    assert unmarshal(marshal(value), type(value)) == value
+
+
+@pytest.mark.parametrize(
+    "region",
+    [
+        pytest.param("lke-us-east-1a", id="known"),
+        pytest.param("1840099", id="unknown-code"),
+        pytest.param("", id="unset"),
+    ],
+)
+def test_lani_version_region(region: str):
+    version = Version(Scalar(8, 12), region=region)
+    assert unmarshal(marshal(version), Version) == version
+
+
+def test_lani_version_unknown_region_name():
+    with pytest.raises(LaniUnknownCode, match="'lke-mars-1a' is not a known region"):
+        marshal(Version(Scalar(1, 1), region="lke-mars-1a"))
+
+
+@pytest.mark.parametrize(
+    "ipaddr",
+    [
+        pytest.param("192.0.2.1", id="ipv4"),
+        pytest.param("2001:db8::1", id="ipv6"),
+        pytest.param("", id="unset"),
+    ],
+)
+def test_lani_publisher_ipaddr(ipaddr: str):
+    publisher = Publisher(publisher_id=OBJECT_ID, ipaddr=ipaddr)
+    assert unmarshal(marshal(publisher), Publisher) == publisher
+
+
+def test_lani_publisher_ipv4_mapped():
+    """
+    An IPv4 address in its 16-byte IPv6 form is written as IPv4, as Go writes it.
+    """
+    encoder = Encoder()
+    Publisher().encode_lani(encoder)
+    data = bytearray(encoder.getvalue())
+    data[32:33] = bytes([16]) + bytes(10) + b"\xff\xff" + bytes([192, 0, 2, 1])
+    assert Publisher.decode_lani(Decoder(data)).ipaddr == "192.0.2.1"
+
+
+def test_lani_publisher_invalid_ipaddr():
+    with pytest.raises(LaniInvalidIPAddress, match="'localhost' is not an IP address"):
+        marshal(Publisher(ipaddr="localhost"))
+
+    encoder = Encoder()
+    Publisher().encode_lani(encoder)
+    data = bytearray(encoder.getvalue())
+    data[32:33] = bytes([5]) + bytes(5)
+    with pytest.raises(LaniInvalidIPAddress, match="4 or 16 bytes, not 5"):
+        Publisher.decode_lani(Decoder(data))
+
+
+def test_lani_regions_truncated():
+    """
+    A count of regions larger than the data is truncated, and leaves the offset
+    before the count.
+    """
+    decoder = Decoder(bytes.fromhex("ff0101"))
+    with pytest.raises(LaniTruncated):
+        decode_regions(decoder)
+    assert decoder.offset == 0
+
+
+def test_lani_list_without_nil_items():
+    """
+    The models cannot hold a nil item in a list, so it is left out.
+    """
+    acl = AccessControl(client_id=OBJECT_ID, permissions=6)
+    encoder = Encoder()
+    encoder.encode_struct_list([acl, None, acl])
+    assert decode_list(Decoder(encoder.getvalue()), AccessControl) == (acl, acl)

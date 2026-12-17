@@ -24,13 +24,14 @@ out its omitempty fields; the replica treats a missing field as its zero value.
 import re
 import base64
 import binascii
+import ipaddress
 
 from enum import StrEnum
 from typing import Any, Self
 from datetime import UTC, datetime
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
-from collections.abc import Mapping, Callable
+from collections.abc import Mapping, Callable, Iterable
 
 from .api import (
     HEADER_GROUP,
@@ -39,9 +40,15 @@ from .api import (
     HEADER_CREATED,
     HEADER_OBJECT_ID,
 )
-from .lani import Decoder, Encoder, Timestamp
+from .lani import Decoder, Encoder, Decodable, Timestamp
+from .regions import region_code, region_name
 from .exceptions import InvalidReply
-from .lani.exceptions import LaniUnknownCode, LaniUnrepresentableTime
+from .lani.exceptions import (
+    LaniTruncated,
+    LaniUnknownCode,
+    LaniInvalidIPAddress,
+    LaniUnrepresentableTime,
+)
 
 __all__ = [
     "AccessControl",
@@ -308,6 +315,29 @@ class Version:
     destroyed: bool = False
     created: Timestamp | None = None
 
+    def encode_lani(self, encoder: Encoder) -> None:
+        """
+        Encodes the version in lani. Its scalar is written inline, since a version
+        always has one, and its parent as a nested scalar.
+        """
+        self.scalar.encode_lani(encoder)
+        encoder.encode_uint32(region_code(self.region))
+        encoder.encode_struct(self.parent)
+        encoder.encode_bool(self.tombstone)
+        encoder.encode_bool(self.destroyed)
+        encoder.encode_time(self.created)
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self:
+        return cls(
+            scalar=Scalar.decode_lani(decoder),
+            region=region_name(decoder.decode_uint32()),
+            parent=decoder.decode_struct(Scalar),
+            tombstone=decoder.decode_bool(),
+            destroyed=decoder.decode_bool(),
+            created=decoder.decode_time(),
+        )
+
     @classmethod
     def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
         reader = Reader(data, "version")
@@ -346,6 +376,14 @@ class AccessControl:
     client_id: str | None = None
     permissions: int = 0
 
+    def encode_lani(self, encoder: Encoder) -> None:
+        encode_ulid(encoder, self.client_id)
+        encoder.encode_uint8(self.permissions)
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self:
+        return cls(client_id=decode_ulid(decoder), permissions=decoder.decode_uint8())
+
     @classmethod
     def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
         reader = Reader(data, "acl")
@@ -369,6 +407,24 @@ class Publisher:
     client_id: str | None = None
     ipaddr: str = ""
     user_agent: str = ""
+
+    def encode_lani(self, encoder: Encoder) -> None:
+        """
+        Encodes the publisher in lani. The IP address is its 4 or 16 bytes.
+        """
+        encode_ulid(encoder, self.publisher_id)
+        encode_ulid(encoder, self.client_id)
+        encoder.encode_bytes(encode_ip(self.ipaddr))
+        encoder.encode_string(self.user_agent)
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self:
+        return cls(
+            publisher_id=decode_ulid(decoder),
+            client_id=decode_ulid(decoder),
+            ipaddr=decode_ip(decoder.decode_bytes()),
+            user_agent=decoder.decode_string(),
+        )
 
     @classmethod
     def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
@@ -424,6 +480,21 @@ class SchemaVersion:
         major, minor, patch = (int(number) for number in match.groups())
         return cls(name=name, major=major, minor=minor, patch=patch)
 
+    def encode_lani(self, encoder: Encoder) -> None:
+        encoder.encode_string(self.name)
+        encoder.encode_uint32(self.major)
+        encoder.encode_uint32(self.minor)
+        encoder.encode_uint32(self.patch)
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self:
+        return cls(
+            name=decoder.decode_string(),
+            major=decoder.decode_uint32(),
+            minor=decoder.decode_uint32(),
+            patch=decoder.decode_uint32(),
+        )
+
     @classmethod
     def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
         reader = Reader(data, "schema")
@@ -458,6 +529,30 @@ class Encryption:
     signature: bytes = b""
     sealing_algorithm: EncryptionAlgorithm | None = None
     signature_algorithm: EncryptionAlgorithm | None = None
+
+    def encode_lani(self, encoder: Encoder) -> None:
+        """
+        Encodes the encryption in lani. An algorithm that is not set is PLAINTEXT.
+        """
+        encoder.encode_string(self.public_key_id)
+        encoder.encode_bytes(self.encryption_key)
+        encoder.encode_bytes(self.hmac_secret)
+        encoder.encode_bytes(self.signature)
+        encode_enum(encoder, self.sealing_algorithm)
+        encode_enum(encoder, self.encryption_algorithm)
+        encode_enum(encoder, self.signature_algorithm)
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self:
+        return cls(
+            public_key_id=decoder.decode_string(),
+            encryption_key=decoder.decode_bytes(),
+            hmac_secret=decoder.decode_bytes(),
+            signature=decoder.decode_bytes(),
+            sealing_algorithm=decode_algorithm(decoder),
+            encryption_algorithm=EncryptionAlgorithm.from_code(decoder.decode_uint8()),
+            signature_algorithm=decode_algorithm(decoder),
+        )
 
     @classmethod
     def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
@@ -503,6 +598,17 @@ class Compression:
     algorithm: CompressionAlgorithm = CompressionAlgorithm.NONE
     level: int = 0
 
+    def encode_lani(self, encoder: Encoder) -> None:
+        encode_enum(encoder, self.algorithm)
+        encoder.encode_int64(self.level)
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self:
+        return cls(
+            algorithm=CompressionAlgorithm.from_code(decoder.decode_uint8()),
+            level=decoder.decode_int64(),
+        )
+
     @classmethod
     def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
         reader = Reader(data, "compression")
@@ -534,6 +640,19 @@ class Field:
     type: FieldType = FieldType.UNKNOWN
     collection: str | None = None
 
+    def encode_lani(self, encoder: Encoder) -> None:
+        encoder.encode_string(self.name)
+        encode_enum(encoder, self.type)
+        encode_ulid(encoder, self.collection)
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self:
+        return cls(
+            name=decoder.decode_string(),
+            type=FieldType.from_code(decoder.decode_uint8()),
+            collection=decode_ulid(decoder),
+        )
+
     @classmethod
     def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
         reader = Reader(data, "field")
@@ -563,6 +682,23 @@ class Index:
     field: Field | None = None
     ref: Field | None = None
     id: str | None = None
+
+    def encode_lani(self, encoder: Encoder) -> None:
+        encode_ulid(encoder, self.id)
+        encoder.encode_string(self.name)
+        encode_enum(encoder, self.type)
+        encoder.encode_struct(self.field)
+        encoder.encode_struct(self.ref)
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self:
+        return cls(
+            id=decode_ulid(decoder),
+            name=decoder.decode_string(),
+            type=IndexType.from_code(decoder.decode_uint8()),
+            field=decoder.decode_struct(Field),
+            ref=decoder.decode_struct(Field),
+        )
 
     @classmethod
     def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
@@ -623,6 +759,49 @@ class Collection:
 
     def __str__(self) -> str:
         return self.name or self.id or ""
+
+    def encode_lani(self, encoder: Encoder) -> None:
+        """
+        Encodes the collection in lani. Its schema comes after its publisher, unlike
+        the schema of object metadata.
+        """
+        encode_ulid(encoder, self.id)
+        encoder.encode_string(self.name)
+        encoder.encode_struct(self.version)
+        encode_ulid(encoder, self.owner)
+        encode_ulid(encoder, self.group)
+        encoder.encode_uint8(self.permissions)
+        encoder.encode_struct_list(self.acl)
+        encode_regions(encoder, self.write_regions)
+        encoder.encode_struct(self.publisher)
+        encoder.encode_struct(self.schema)
+        encoder.encode_struct(self.encryption)
+        encoder.encode_struct(self.compression)
+        encoder.encode_uint8(self.flags)
+        encoder.encode_struct_list(self.indexes)
+        encoder.encode_time(self.created)
+        encoder.encode_time(self.modified)
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self:
+        return cls(
+            id=decode_ulid(decoder),
+            name=decoder.decode_string(),
+            version=decoder.decode_struct(Version),
+            owner=decode_ulid(decoder),
+            group=decode_ulid(decoder),
+            permissions=decoder.decode_uint8(),
+            acl=decode_list(decoder, AccessControl),
+            write_regions=decode_regions(decoder),
+            publisher=decoder.decode_struct(Publisher),
+            schema=decoder.decode_struct(SchemaVersion),
+            encryption=decoder.decode_struct(Encryption),
+            compression=decoder.decode_struct(Compression),
+            flags=decoder.decode_uint8(),
+            indexes=decode_list(decoder, Index),
+            created=decoder.decode_time(),
+            modified=decoder.decode_time(),
+        )
 
     @classmethod
     def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
@@ -705,6 +884,43 @@ class Database:
 
     def __str__(self) -> str:
         return self.name or self.id or ""
+
+    def encode_lani(self, encoder: Encoder) -> None:
+        """
+        Encodes the database in lani: the fields of a collection, in the same order,
+        without the publisher, the schema, and the indexes.
+        """
+        encode_ulid(encoder, self.id)
+        encoder.encode_string(self.name)
+        encoder.encode_struct(self.version)
+        encode_ulid(encoder, self.owner)
+        encode_ulid(encoder, self.group)
+        encoder.encode_uint8(self.permissions)
+        encoder.encode_struct_list(self.acl)
+        encode_regions(encoder, self.write_regions)
+        encoder.encode_struct(self.encryption)
+        encoder.encode_struct(self.compression)
+        encoder.encode_uint8(self.flags)
+        encoder.encode_time(self.created)
+        encoder.encode_time(self.modified)
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self:
+        return cls(
+            id=decode_ulid(decoder),
+            name=decoder.decode_string(),
+            version=decoder.decode_struct(Version),
+            owner=decode_ulid(decoder),
+            group=decode_ulid(decoder),
+            permissions=decoder.decode_uint8(),
+            acl=decode_list(decoder, AccessControl),
+            write_regions=decode_regions(decoder),
+            encryption=decoder.decode_struct(Encryption),
+            compression=decoder.decode_struct(Compression),
+            flags=decoder.decode_uint8(),
+            created=decoder.decode_time(),
+            modified=decoder.decode_time(),
+        )
 
     @classmethod
     def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
@@ -793,6 +1009,49 @@ class Metadata:
         """
         version = self.version
         return version is not None and version.tombstone and version.destroyed
+
+    def encode_lani(self, encoder: Encoder) -> None:
+        """
+        Encodes the object metadata in lani. Its schema comes before its MIME type,
+        unlike the schema of a collection.
+        """
+        encode_ulid(encoder, self.object_id)
+        encode_ulid(encoder, self.collection_id)
+        encoder.encode_struct(self.version)
+        encoder.encode_struct(self.schema)
+        encoder.encode_string(self.mime)
+        encode_ulid(encoder, self.owner)
+        encode_ulid(encoder, self.group)
+        encoder.encode_uint8(self.permissions)
+        encoder.encode_struct_list(self.acl)
+        encode_regions(encoder, self.write_regions)
+        encoder.encode_struct(self.publisher)
+        encoder.encode_struct(self.encryption)
+        encoder.encode_struct(self.compression)
+        encoder.encode_uint8(self.flags)
+        encoder.encode_time(self.created)
+        encoder.encode_time(self.modified)
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self:
+        return cls(
+            object_id=decode_ulid(decoder),
+            collection_id=decode_ulid(decoder),
+            version=decoder.decode_struct(Version),
+            schema=decoder.decode_struct(SchemaVersion),
+            mime=decoder.decode_string(),
+            owner=decode_ulid(decoder),
+            group=decode_ulid(decoder),
+            permissions=decoder.decode_uint8(),
+            acl=decode_list(decoder, AccessControl),
+            write_regions=decode_regions(decoder),
+            publisher=decoder.decode_struct(Publisher),
+            encryption=decoder.decode_struct(Encryption),
+            compression=decoder.decode_struct(Compression),
+            flags=decoder.decode_uint8(),
+            created=decoder.decode_time(),
+            modified=decoder.decode_time(),
+        )
 
     @classmethod
     def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
@@ -1063,6 +1322,106 @@ def encode_time(value: Timestamp | None) -> str | None:
     Returns a time in RFC 3339 format in UTC, with its nanoseconds.
     """
     return None if value is None else str(value)
+
+
+##########################################################################
+## Lani fields
+##########################################################################
+
+
+def encode_ulid(encoder: Encoder, value: str | None) -> None:
+    """
+    Encodes a ULID that may not be set; an unset ULID is the zero ULID.
+    """
+    encoder.encode_ulid(value or ZERO_ULID)
+
+
+def decode_ulid(decoder: Decoder) -> str | None:
+    """
+    Decodes a ULID that may not be set; the zero ULID is None.
+    """
+    value = decoder.decode_ulid()
+    return None if value == ZERO_ULID else value
+
+
+def encode_enum(encoder: Encoder, value: LaniEnum | None) -> None:
+    """
+    Encodes an enumeration as its uint8 code; an unset value is code 0.
+    """
+    encoder.encode_uint8(value.code if value is not None else 0)
+
+
+def decode_algorithm(decoder: Decoder) -> EncryptionAlgorithm | None:
+    """
+    Decodes an optional encryption algorithm, which is None for PLAINTEXT.
+    """
+    code = decoder.decode_uint8()
+    return EncryptionAlgorithm.from_code(code) if code else None
+
+
+def encode_regions(encoder: Encoder, regions: Iterable[str]) -> None:
+    """
+    Encodes a list of regions as their count followed by each region's code.
+    """
+    codes = [region_code(region) for region in regions]
+    encoder.encode_uvarint(len(codes))
+    for code in codes:
+        encoder.encode_uint32(code)
+
+
+def decode_regions(decoder: Decoder) -> tuple[str, ...]:
+    """
+    Decodes a list of regions, as encode_regions encodes it.
+    """
+    offset = decoder.offset
+    try:
+        count = decoder.decode_uvarint()
+        # Each region takes at least one byte, which bounds the loop.
+        if count > decoder.remaining:
+            raise LaniTruncated()
+        return tuple(region_name(decoder.decode_uint32()) for _ in range(count))
+    except Exception:
+        decoder.offset = offset
+        raise
+
+
+def decode_list[T: Decodable](decoder: Decoder, kind: type[T]) -> tuple[T, ...]:
+    """
+    Decodes a list of nested structs, leaving out nil items, which the models have
+    no way to hold.
+    """
+    return tuple(item for item in decoder.decode_struct_list(kind) if item is not None)
+
+
+def encode_ip(value: str) -> bytes:
+    """
+    Returns the bytes of an IP address: 4 for IPv4, 16 for IPv6, or none if it is
+    empty. Raises LaniInvalidIPAddress if it is not an IP address.
+    """
+    if not value:
+        return b""
+    try:
+        return ipaddress.ip_address(value).packed
+    except ValueError:
+        raise LaniInvalidIPAddress(f"{value!r} is not an IP address") from None
+
+
+def decode_ip(data: bytes) -> str:
+    """
+    Returns an IP address from its 4 or 16 bytes, or "" for none. An IPv4 address
+    in IPv6 form is written as IPv4, as Go writes it. Raises LaniInvalidIPAddress
+    for any other length.
+    """
+    if not data:
+        return ""
+    if len(data) not in (4, 16):
+        raise LaniInvalidIPAddress(
+            f"a lani IP address is 4 or 16 bytes, not {len(data)}"
+        )
+    address = ipaddress.ip_address(data)
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        return str(address.ipv4_mapped)
+    return str(address)
 
 
 def encode_blob(value: bytes) -> str:

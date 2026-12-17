@@ -13,6 +13,7 @@ from ..exceptions import HonuError
 __all__ = [
     "LaniError",
     "LaniInvalidBoolean",
+    "LaniInvalidIPAddress",
     "LaniInvalidString",
     "LaniInvalidULID",
     "LaniInvalidVarint",
@@ -113,3 +114,12 @@ class LaniUnknownCode(LaniError):
     """
 
     default_message = "the value has no lani code"
+
+
+class LaniInvalidIPAddress(LaniError):
+    """
+    An IP address cannot be encoded in lani, which writes it as its 4 bytes (IPv4) or
+    16 bytes (IPv6), or lani data holds an IP address of another length.
+    """
+
+    default_message = "a lani IP address must be 4 or 16 bytes"

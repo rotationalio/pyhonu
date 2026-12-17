@@ -1,6 +1,7 @@
 """
-Test that the encoder and decoder match the primitive golden vectors byte for byte,
-in both directions.
+Test that the encoder and decoder match the golden vectors byte for byte, in both
+directions: the primitives, and the types, whose expected values are the JSON of the
+REST API, parsed with each model's from_json.
 
 The golden vectors (https://honudb.dev/lani/golden.zip) are downloaded once per test
 session into the pytest cache. If the download fails, the tests use the copy cached
@@ -23,8 +24,21 @@ from collections.abc import Callable
 import httpx
 import pytest
 
-from honu.lani import Decoder, Encoder, Timestamp
-from honu.metadata import Scalar
+from honu.lani import Decoder, Encoder, Timestamp, marshal, unmarshal
+from honu.metadata import (
+    Field,
+    Index,
+    Scalar,
+    Version,
+    Database,
+    Metadata,
+    Publisher,
+    Collection,
+    Encryption,
+    Compression,
+    AccessControl,
+    SchemaVersion,
+)
 
 GOLDEN_URL = "https://honudb.dev/lani/golden.zip"
 GOLDEN_ENV = "HONU_LANI_GOLDEN"
@@ -192,3 +206,39 @@ def test_golden_primitives(golden: list[Vector], subtests: pytest.Subtests):
             # A time is written in the vectors as Go's RFC3339Nano writes it.
             if isinstance(decoded, Timestamp):
                 assert str(decoded) == vector.decoded
+
+
+# How to parse the JSON of each type's vectors into the model it is encoded from.
+TYPES: dict[str, Callable[[Any], Any]] = {
+    "Scalar": Scalar.parse,
+    "Version": Version.from_json,
+    "SchemaVersion": SchemaVersion.from_json,
+    "AccessControl": AccessControl.from_json,
+    "Publisher": Publisher.from_json,
+    "Encryption": Encryption.from_json,
+    "Compression": Compression.from_json,
+    "Field": Field.from_json,
+    "Index": Index.from_json,
+    "Metadata": Metadata.from_json,
+    "Collection": Collection.from_json,
+    "Database": Database.from_json,
+}
+
+
+def types(golden: list[Vector]) -> list[Vector]:
+    return [vector for vector in golden if vector.file.startswith("types/")]
+
+
+def test_golden_types(golden: list[Vector], subtests: pytest.Subtests):
+    """
+    Each type vector is the frame of the model parsed from its JSON, and decodes to
+    the same model.
+    """
+    vectors = [vector for vector in types(golden) if vector.type in TYPES]
+    assert vectors
+    for vector in vectors:
+        with subtests.test(vector.name, description=vector.description):
+            parse = TYPES[vector.type]
+            value = parse(vector.value)
+            assert marshal(value).hex() == vector.data.hex()
+            assert unmarshal(vector.data, type(value)) == parse(vector.decoded)

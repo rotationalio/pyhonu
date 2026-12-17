@@ -73,6 +73,7 @@ from .lani.exceptions import (
     LaniInvalidString,
     LaniInvalidVarint,
     LaniInvalidBoolean,
+    LaniInvalidIPAddress,
     LaniUnrepresentableTime,
 )
 
@@ -115,6 +116,7 @@ __all__ = [
     "InvalidTLSMode",
     "LaniError",
     "LaniInvalidBoolean",
+    "LaniInvalidIPAddress",
     "LaniInvalidString",
     "LaniInvalidULID",
     "LaniInvalidVarint",
