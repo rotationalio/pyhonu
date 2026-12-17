@@ -40,6 +40,7 @@ __all__ = [
     "HonuError",
     "InvalidCertificate",
     "InvalidDSN",
+    "InvalidETag",
     "InvalidFormat",
     "InvalidName",
     "InvalidReply",
@@ -52,6 +53,7 @@ __all__ = [
     "NoCACertificates",
     "NoDatabase",
     "NotFound",
+    "NotModified",
     "NotReady",
     "RequestFailed",
     "RequestTimeout",
@@ -313,6 +315,17 @@ class InvalidRequest(HonuError, ValueError):
     default_message = "the request is invalid"
 
 
+class InvalidETag(InvalidRequest):
+    """
+    An entity tag for If-None-Match is not the wildcard or an unquoted version
+    scalar in the form PID.VID.
+    """
+
+    default_message = (
+        "an entity tag must be * or a version in the form PID.VID, such as 8.12"
+    )
+
+
 class NotReady(HonuError, TimeoutError):
     """
     The replica did not become ready before wait_for_ready gave up. The exception
@@ -326,6 +339,16 @@ class NotReady(HonuError, TimeoutError):
 ##########################################################################
 ## Reply Errors
 ##########################################################################
+
+
+class NotModified(HonuError):
+    """
+    The resource has not changed since the entity tag sent in If-None-Match (304).
+    This is not an APIError: the reply is a successful conditional retrieve with no
+    body to decode, so the caller keeps the copy it already has.
+    """
+
+    default_message = "the resource has not changed since the entity tag in IfNoneMatch"
 
 
 class InvalidReply(HonuError, ValueError):

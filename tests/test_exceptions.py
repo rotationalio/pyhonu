@@ -24,7 +24,9 @@ from honu.exceptions import (
     HonuError,
     InvalidDSN,
     ErrorDetail,
+    InvalidETag,
     InvalidName,
+    NotModified,
     TLSDisabled,
     ClientClosed,
     InvalidReply,
@@ -273,6 +275,24 @@ def test_invalid_request():
     assert isinstance(err, HonuError)
     assert isinstance(err, ValueError)
     assert str(err) == "the request is invalid"
+
+
+def test_invalid_etag():
+    err = InvalidETag()
+    assert isinstance(err, InvalidRequest)
+    assert isinstance(err, ValueError)
+    assert str(err) == (
+        "an entity tag must be * or a version in the form PID.VID, such as 8.12"
+    )
+
+
+def test_not_modified():
+    err = NotModified()
+    assert isinstance(err, HonuError)
+    assert not isinstance(err, APIError)
+    assert str(err) == (
+        "the resource has not changed since the entity tag in IfNoneMatch"
+    )
 
 
 def test_not_ready():

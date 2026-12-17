@@ -18,8 +18,10 @@ from honu.ulid import new_ulid
 from honu.objects import ObjectState
 from honu.request import (
     ListReply,
+    IfNoneMatch,
     backoff,
     read_list,
+    read_reply,
     user_agent,
     check_reply,
     decode_reply,
@@ -29,15 +31,18 @@ from honu.request import (
     decode_object,
     encode_format,
     decode_object_state,
+    if_none_match_headers,
 )
 from honu.streams import encode_collection_list
-from honu.metadata import Collection
+from honu.metadata import Scalar, Collection
 from honu.exceptions import (
     JSON,
     LANI,
     Deleted,
     APIError,
     NotFound,
+    InvalidETag,
+    NotModified,
     InvalidReply,
     InvalidFormat,
     InvalidRequest,
@@ -70,6 +75,51 @@ def test_parse_format(value: str, expected: str):
 def test_parse_format_invalid(value: str):
     with pytest.raises(InvalidFormat, match="format must be lani or json"):
         parse_format(value)
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        pytest.param(None, {}, id="none"),
+        pytest.param([], {}, id="empty"),
+        pytest.param(Scalar(8, 12), {"If-None-Match": '"8.12"'}, id="scalar"),
+        pytest.param("8.12", {"If-None-Match": '"8.12"'}, id="string"),
+        pytest.param("*", {"If-None-Match": "*"}, id="wildcard"),
+        pytest.param(
+            (Scalar(1, 2), "8.12", "*"),
+            {"If-None-Match": '"1.2", "8.12", *'},
+            id="several",
+        ),
+        pytest.param(
+            (Scalar(pid, vid) for pid, vid in ((1, 2), (8, 12))),
+            {"If-None-Match": '"1.2", "8.12"'},
+            id="generator",
+        ),
+    ],
+)
+def test_if_none_match_headers(value: IfNoneMatch | None, expected: dict[str, str]):
+    assert if_none_match_headers(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("8", id="no-vid"),
+        pytest.param("8.", id="empty-vid"),
+        pytest.param(".8", id="empty-pid"),
+        pytest.param("8.x", id="not-a-number"),
+        pytest.param("-1.2", id="negative"),
+        pytest.param("8.1.2", id="two-dots"),
+        pytest.param(" 8.1", id="leading-space"),
+        pytest.param('"8.1"', id="quoted"),
+        pytest.param("W/8.1", id="weak-unquoted"),
+        pytest.param(("8.1", "8.x"), id="invalid-in-list"),
+    ],
+)
+def test_if_none_match_headers_invalid(value: IfNoneMatch):
+    with pytest.raises(InvalidETag):
+        if_none_match_headers(value)
 
 
 @pytest.mark.parametrize(
@@ -304,6 +354,15 @@ def test_decode_reply(headers: dict[str, str]):
     assert reply == StatusReply(status="ok", uptime="1s", version="0.6.0")
 
 
+def test_read_reply_not_modified():
+    """
+    A 304 raises NotModified without trying to decode its body as the reply type.
+    """
+    response = httpx.Response(304, json={"not": "a status reply"})
+    with pytest.raises(NotModified):
+        read_reply(response, StatusReply)
+
+
 @pytest.mark.parametrize(
     "content_type",
     [
@@ -493,6 +552,15 @@ def test_decode_object():
     obj = decode_object(httpx.Response(200, headers=headers, content=b"quack"))
     assert obj.data == b"quack"
     assert obj.metadata.mime == "text/plain"
+
+
+def test_decode_object_not_modified():
+    """
+    A 304 raises NotModified without reading metadata or a document from the reply.
+    """
+    response = httpx.Response(304, content=b"not an object")
+    with pytest.raises(NotModified):
+        decode_object(response)
 
 
 def test_decode_object_error():
