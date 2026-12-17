@@ -4,11 +4,13 @@ Test the lani decoder with the examples of the specification
 not valid.
 """
 
+from uuid import UUID
 from typing import Any
 
 import pytest
 
 from honu.lani import Decoder, Encoder
+from honu.metadata import Scalar
 from honu.lani.exceptions import (
     LaniError,
     LaniTruncated,
@@ -202,6 +204,9 @@ def test_decode_string_slice(data: str, expected: tuple[str, ...]):
         pytest.param("decode_string_slice", "0204686f6e75", id="slice-missing"),
         pytest.param("decode_string_slice", "ffffffff0f00", id="slice-huge-count"),
         pytest.param("decode_string_slice", "020468", id="slice-cut-string"),
+        pytest.param("decode_ulid", "0197d1b2746b2d5184e8533d0d625c", id="ulid-short"),
+        pytest.param("decode_uuid", "", id="uuid-empty"),
+        pytest.param("decode_time", "8080e4", id="time-cut"),
     ],
 )
 def test_decode_truncated(name: str, data: str):
@@ -253,6 +258,10 @@ def test_decode_bytes_like(data: bytes | bytearray | memoryview):
         pytest.param("bytes", b"\x00\xff", id="bytes"),
         pytest.param("string", "honu 🐢", id="string"),
         pytest.param("string_slice", ("a", "", "🐢"), id="string-slice"),
+        pytest.param("ulid", "01JZ8V4X3B5N8R9T2K7M6P4Q1S", id="ulid"),
+        pytest.param("uuid", UUID("f47ac10b-58cc-4372-a567-0e02b2c3d479"), id="uuid"),
+        pytest.param("time", 1758024000_123456789, id="time"),
+        pytest.param("time", None, id="zero-time"),
     ],
 )
 def test_round_trip(name: str, value: Any):  # noqa: ANN401 (any lani value)
@@ -260,4 +269,135 @@ def test_round_trip(name: str, value: Any):  # noqa: ANN401 (any lani value)
     getattr(encoder, f"encode_{name}")(value)
     decoder = Decoder(encoder.getvalue())
     assert getattr(decoder, f"decode_{name}")() == value
+    assert decoder.remaining == 0
+
+
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        pytest.param("00" * 16, "00000000000000000000000000", id="zero"),
+        pytest.param(
+            "0197d1b2746b2d5184e8533d0d625c39",
+            "01JZ8V4X3B5N8R9T2K7M6P4Q1S",
+            id="value",
+        ),
+        pytest.param("ff" * 16, "7ZZZZZZZZZZZZZZZZZZZZZZZZZ", id="max"),
+    ],
+)
+def test_decode_ulid(data: str, expected: str):
+    assert decode("decode_ulid", data) == expected
+
+
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        pytest.param("00" * 16, UUID(int=0), id="nil"),
+        pytest.param(
+            "f47ac10b58cc4372a5670e02b2c3d479",
+            UUID("f47ac10b-58cc-4372-a567-0e02b2c3d479"),
+            id="value",
+        ),
+        pytest.param("ff" * 16, UUID(int=2**128 - 1), id="max"),
+    ],
+)
+def test_decode_uuid(data: str, expected: UUID):
+    assert decode("decode_uuid", data) == expected
+
+
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        pytest.param("00", None, id="zero-time"),
+        pytest.param("02", 1, id="after-epoch"),
+        pytest.param("ffdf90c9e1d3b132", -14182940_000000000, id="before-epoch"),
+        pytest.param("8080e4a9efe0e0e530", 1758024000_000000000, id="seconds"),
+        pytest.param("aab4c29ff0e0e0e530", 1758024000_123456789, id="nanoseconds"),
+        pytest.param("ffffffffffffffffff01", MIN_INT64, id="min"),
+        pytest.param("feffffffffffffffff01", MAX_INT64, id="max"),
+    ],
+)
+def test_decode_time(data: str, expected: int | None):
+    assert decode("decode_time", data) == expected
+
+
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        pytest.param("00", None, id="nil"),
+        pytest.param("010000", Scalar(0, 0), id="zero"),
+        pytest.param("01080c", Scalar(8, 12), id="value"),
+        pytest.param(
+            "01ffffffff0fffffffffffffffffff01",
+            Scalar(MAX_UINT32, MAX_UINT64),
+            id="max",
+        ),
+    ],
+)
+def test_decode_struct(data: str, expected: Scalar | None):
+    decoder = Decoder(bytes.fromhex(data))
+    assert decoder.decode_struct(Scalar) == expected
+    assert decoder.remaining == 0
+
+
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        pytest.param("00", (), id="empty"),
+        pytest.param("0101080c", (Scalar(8, 12),), id="one"),
+        pytest.param(
+            "0301010200010000",
+            (Scalar(1, 2), None, Scalar(0, 0)),
+            id="nil-item",
+        ),
+    ],
+)
+def test_decode_struct_list(data: str, expected: tuple[Scalar | None, ...]):
+    decoder = Decoder(bytes.fromhex(data))
+    assert decoder.decode_struct_list(Scalar) == expected
+    assert decoder.remaining == 0
+
+
+@pytest.mark.parametrize(
+    "name,data,error",
+    [
+        pytest.param("decode_struct", "", LaniTruncated, id="struct-empty"),
+        pytest.param("decode_struct", "02080c", LaniInvalidBoolean, id="struct-flag"),
+        pytest.param("decode_struct", "0108", LaniTruncated, id="struct-cut-field"),
+        pytest.param(
+            "decode_struct",
+            "0180808080100c",
+            LaniInvalidVarint,
+            id="struct-invalid-field",
+        ),
+        pytest.param("decode_struct_list", "", LaniTruncated, id="list-empty"),
+        pytest.param(
+            "decode_struct_list", "0201080c", LaniTruncated, id="list-missing"
+        ),
+        pytest.param(
+            "decode_struct_list", "ffffffff0f00", LaniTruncated, id="list-huge-count"
+        ),
+        pytest.param(
+            "decode_struct_list", "0201080c0108", LaniTruncated, id="list-cut-item"
+        ),
+    ],
+)
+def test_decode_struct_invalid(name: str, data: str, error: type[LaniError]):
+    """
+    A struct that cannot be decoded raises the error of the field that failed, and
+    leaves the offset before its flag, or before the count of a list.
+    """
+    decoder = Decoder(bytes.fromhex(data))
+    with pytest.raises(error):
+        getattr(decoder, name)(Scalar)
+    assert decoder.offset == 0
+
+
+def test_struct_round_trip():
+    scalars = [Scalar(1, 2), None, Scalar(MAX_UINT32, MAX_UINT64)]
+    encoder = Encoder()
+    encoder.encode_struct(Scalar(8, 12))
+    encoder.encode_struct_list(scalars)
+    decoder = Decoder(encoder.getvalue())
+    assert decoder.decode_struct(Scalar) == Scalar(8, 12)
+    assert decoder.decode_struct_list(Scalar) == tuple(scalars)
     assert decoder.remaining == 0

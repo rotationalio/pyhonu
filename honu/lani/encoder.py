@@ -3,11 +3,19 @@ The lani encoder, which writes values in the order a type's fields are encoded (
 pkg/lani/encode.go in rotationalio/honu).
 """
 
+from uuid import UUID
+from typing import Protocol
 from collections.abc import Iterable
 
-from .exceptions import LaniOutOfRange
+from ..ulid import is_ulid, ulid_to_bytes
+from .exceptions import (
+    LaniOutOfRange,
+    LaniInvalidULID,
+    LaniInvalidString,
+    LaniUnrepresentableTime,
+)
 
-__all__ = ["Encoder"]
+__all__ = ["Encodable", "Encoder"]
 
 MAX_UINT8 = (1 << 8) - 1
 MAX_UINT32 = (1 << 32) - 1
@@ -112,9 +120,14 @@ class Encoder:
     def encode_string(self, value: str) -> None:
         """
         Encodes a string as its UTF-8 bytes: the number of bytes, not characters,
-        followed by the bytes.
+        followed by the bytes. Raises LaniInvalidString if the string holds a lone
+        surrogate, which has no UTF-8 encoding.
         """
-        self.encode_bytes(value.encode("utf-8"))
+        try:
+            data = value.encode("utf-8")
+        except UnicodeEncodeError as err:
+            raise LaniInvalidString() from err
+        self.encode_bytes(data)
 
     def encode_string_slice(self, values: Iterable[str] | None) -> None:
         """
@@ -122,9 +135,91 @@ class Encoder:
         each string. None and an empty list are both a count of zero.
         """
         strings = list(values) if values is not None else []
-        self.encode_uvarint(len(strings))
-        for value in strings:
-            self.encode_string(value)
+        length = len(self._buffer)
+        try:
+            self.encode_uvarint(len(strings))
+            for value in strings:
+                self.encode_string(value)
+        except Exception:
+            del self._buffer[length:]
+            raise
+
+    def encode_ulid(self, value: str) -> None:
+        """
+        Encodes a ULID, given as its 26 characters, as its 16 bytes. Raises
+        LaniInvalidULID if the value is not a ULID.
+        """
+        if not is_ulid(value):
+            raise LaniInvalidULID(f"{LaniInvalidULID.default_message}, not {value!r}")
+        self._buffer += ulid_to_bytes(value)
+
+    def encode_uuid(self, value: UUID) -> None:
+        """
+        Encodes a UUID as its 16 bytes.
+        """
+        self._buffer += value.bytes
+
+    def encode_time(self, value: int | None) -> None:
+        """
+        Encodes a time, given as nanoseconds since the Unix epoch, as an int64. None
+        is Go's zero time, which is encoded as 0. Use datetime_to_ns to convert a
+        datetime.
+
+        Raises LaniUnrepresentableTime for 0, since the epoch itself cannot be told
+        apart from the zero time, and for a time outside the range of an int64.
+        """
+        if value is None:
+            self.encode_int64(0)
+            return
+        if value == 0:
+            raise LaniUnrepresentableTime(
+                "lani cannot encode the Unix epoch, since 0 is the zero time"
+            )
+        if not MIN_INT64 <= value <= MAX_INT64:
+            raise LaniUnrepresentableTime(
+                f"{value} is out of the range of lani unix nanoseconds, from "
+                f"{MIN_INT64} to {MAX_INT64}"
+            )
+        self.encode_int64(value)
+
+    def encode_struct(self, value: "Encodable | None") -> None:
+        """
+        Encodes a struct nested in another struct: the byte 00 if it is None, or the
+        byte 01 followed by its fields, which it writes with encode_lani.
+        """
+        length = len(self._buffer)
+        try:
+            self.encode_bool(value is not None)
+            if value is not None:
+                value.encode_lani(self)
+        except Exception:
+            del self._buffer[length:]
+            raise
+
+    def encode_struct_list(self, values: "Iterable[Encodable | None] | None") -> None:
+        """
+        Encodes a list of structs as the number of structs as a uvarint, followed by
+        each struct as a nested struct with its own not-nil flag. None and an empty
+        list are both a count of zero.
+        """
+        structs = list(values) if values is not None else []
+        length = len(self._buffer)
+        try:
+            self.encode_uvarint(len(structs))
+            for value in structs:
+                self.encode_struct(value)
+        except Exception:
+            del self._buffer[length:]
+            raise
+
+
+class Encodable(Protocol):
+    """
+    A type that can be encoded in lani: encode_lani writes its fields, in order, with
+    the encoder's methods.
+    """
+
+    def encode_lani(self, encoder: Encoder) -> None: ...
 
 
 def check_range(value: int, low: int, high: int, kind: str) -> None:

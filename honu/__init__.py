@@ -66,9 +66,11 @@ from .lani.exceptions import (
     LaniError,
     LaniTruncated,
     LaniOutOfRange,
+    LaniInvalidULID,
     LaniInvalidString,
     LaniInvalidVarint,
     LaniInvalidBoolean,
+    LaniUnrepresentableTime,
 )
 
 # The package version; keep it in step with the version in pyproject.toml.
@@ -111,9 +113,11 @@ __all__ = [
     "LaniError",
     "LaniInvalidBoolean",
     "LaniInvalidString",
+    "LaniInvalidULID",
     "LaniInvalidVarint",
     "LaniOutOfRange",
     "LaniTruncated",
+    "LaniUnrepresentableTime",
     "Metadata",
     "MutualTLSCertificate",
     "NameCharacter",

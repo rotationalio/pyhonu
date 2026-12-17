@@ -11,7 +11,7 @@ order they were generated.
 import time
 import secrets
 
-__all__ = ["is_ulid", "new_ulid"]
+__all__ = ["is_ulid", "new_ulid", "ulid_from_bytes", "ulid_to_bytes"]
 
 # Crockford's base32 alphabet, which leaves out I, L, O, and U.
 # cspell:disable-next-line
@@ -47,3 +47,27 @@ def is_ulid(value: str) -> bool:
         and value[0] <= "7"
         and all(char in ENCODING for char in value.upper())
     )
+
+
+def ulid_to_bytes(value: str) -> bytes:
+    """
+    Returns the 16 bytes of a ULID, most significant first, from its 26 characters
+    in any case. Raises ValueError if the value is not a ULID.
+    """
+    if not is_ulid(value):
+        raise ValueError(f"{value!r} is not a ULID")
+    number = 0
+    for char in value.upper():
+        number = number << 5 | ENCODING.index(char)
+    return number.to_bytes(16)
+
+
+def ulid_from_bytes(data: bytes | bytearray | memoryview) -> str:
+    """
+    Returns the ULID of 16 bytes, most significant first, as 26 uppercase
+    characters. Raises ValueError if there are not 16 bytes.
+    """
+    if len(data) != 16:
+        raise ValueError(f"a ULID is 16 bytes, not {len(data)}")
+    number = int.from_bytes(data)
+    return "".join(ENCODING[(number >> shift) & 0x1F] for shift in range(125, -1, -5))

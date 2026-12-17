@@ -14,9 +14,11 @@ __all__ = [
     "LaniError",
     "LaniInvalidBoolean",
     "LaniInvalidString",
+    "LaniInvalidULID",
     "LaniInvalidVarint",
     "LaniOutOfRange",
     "LaniTruncated",
+    "LaniUnrepresentableTime",
 ]
 
 
@@ -56,7 +58,8 @@ class LaniInvalidBoolean(LaniError):
 
 class LaniInvalidString(LaniError):
     """
-    A lani string is not valid UTF-8.
+    A lani string is not valid UTF-8, or a string to encode holds a lone surrogate,
+    which has no UTF-8 encoding.
     """
 
     default_message = "a lani string must be UTF-8"
@@ -69,3 +72,23 @@ class LaniOutOfRange(LaniError):
     """
 
     default_message = "the value is out of the range of its lani type"
+
+
+class LaniInvalidULID(LaniError):
+    """
+    A value encoded as a lani ULID is not a ULID: 26 characters of Crockford's
+    base32.
+    """
+
+    default_message = "a lani ULID must be 26 characters of Crockford's base32"
+
+
+class LaniUnrepresentableTime(LaniError):
+    """
+    A time cannot be encoded in lani, which writes a time as int64 nanoseconds since
+    the Unix epoch: it is outside the range of an int64 (before 1677-09-21 or after
+    2262-04-11), it is the epoch itself (0 is reserved for the zero time), or it is a
+    datetime without a time zone.
+    """
+
+    default_message = "the time cannot be represented as lani unix nanoseconds"

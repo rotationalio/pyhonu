@@ -7,7 +7,14 @@ import time
 
 import pytest
 
-from honu.ulid import ENCODING, MAX_TIMESTAMP, is_ulid, new_ulid
+from honu.ulid import (
+    ENCODING,
+    MAX_TIMESTAMP,
+    is_ulid,
+    new_ulid,
+    ulid_to_bytes,
+    ulid_from_bytes,
+)
 
 # cspell:disable-next-line
 ULID_PATTERN = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
@@ -96,3 +103,48 @@ def test_is_ulid(value: str, expected: bool):
 def test_new_ulid_is_ulid():
     assert is_ulid(new_ulid())
     assert is_ulid(new_ulid(MAX_TIMESTAMP))
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        pytest.param("00000000000000000000000000", "00" * 16, id="zero"),
+        # The ulid-value vector of the lani golden vectors.
+        pytest.param(
+            "01JZ8V4X3B5N8R9T2K7M6P4Q1S",
+            "0197d1b2746b2d5184e8533d0d625c39",
+            id="value",
+        ),
+        pytest.param("7ZZZZZZZZZZZZZZZZZZZZZZZZZ", "ff" * 16, id="max"),
+    ],
+)
+def test_ulid_bytes(value: str, expected: str):
+    assert ulid_to_bytes(value).hex() == expected
+    assert ulid_to_bytes(value.lower()).hex() == expected
+    assert ulid_from_bytes(bytes.fromhex(expected)) == value
+
+
+def test_ulid_bytes_round_trip():
+    ulid = new_ulid()
+    assert ulid_from_bytes(ulid_to_bytes(ulid)) == ulid
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("", id="empty"),
+        pytest.param(ULID[:-1], id="too-short"),
+        pytest.param("8ZZZZZZZZZZZZZZZZZZZZZZZZZ", id="overflow"),
+    ],
+)
+def test_ulid_to_bytes_invalid(value: str):
+    with pytest.raises(ValueError, match="is not a ULID"):
+        ulid_to_bytes(value)
+
+
+@pytest.mark.parametrize(
+    "length", [pytest.param(15, id="short"), pytest.param(17, id="long")]
+)
+def test_ulid_from_bytes_invalid(length: int):
+    with pytest.raises(ValueError, match=f"a ULID is 16 bytes, not {length}"):
+        ulid_from_bytes(bytes(length))

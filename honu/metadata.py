@@ -39,6 +39,7 @@ from .api import (
     HEADER_CREATED,
     HEADER_OBJECT_ID,
 )
+from .lani import Decoder, Encoder
 from .exceptions import InvalidReply
 
 __all__ = [
@@ -180,6 +181,20 @@ class Scalar:
         if len(value) < 2 or value[0] != '"' or value[-1] != '"':
             raise invalid(f'an ETag must be a quoted "pid.vid", not {value!r}')
         return cls.parse(value[1:-1])
+
+    def encode_lani(self, encoder: Encoder) -> None:
+        """
+        Encodes the scalar in lani: the PID as a uint32, then the VID as a uint64.
+        """
+        encoder.encode_uint32(self.pid)
+        encoder.encode_uint64(self.vid)
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self:
+        """
+        Decodes a scalar from lani, as encode_lani encodes it.
+        """
+        return cls(pid=decoder.decode_uint32(), vid=decoder.decode_uint64())
 
 
 @dataclass(frozen=True)

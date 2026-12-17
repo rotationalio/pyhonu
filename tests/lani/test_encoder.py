@@ -3,12 +3,20 @@ Test the lani encoder with the examples of the specification
 (https://honudb.dev/architecture/lani/) and the limits of each type.
 """
 
+from uuid import UUID
 from collections.abc import Callable
 
 import pytest
 
 from honu.lani import Encoder
-from honu.lani.exceptions import LaniError, LaniOutOfRange
+from honu.metadata import Scalar
+from honu.lani.exceptions import (
+    LaniError,
+    LaniOutOfRange,
+    LaniInvalidULID,
+    LaniInvalidString,
+    LaniUnrepresentableTime,
+)
 
 MAX_UINT32 = 2**32 - 1
 MAX_UINT64 = 2**64 - 1
@@ -187,3 +195,152 @@ def test_encode_in_order():
     encoder.encode_bool(True)
     assert encoder.getvalue().hex() == "080c04686f6e7501"
     assert len(encoder) == 8
+
+
+class Failing:
+    """
+    A struct that writes one field and then fails, to check that a failed encode
+    writes nothing.
+    """
+
+    def encode_lani(self, encoder: Encoder) -> None:
+        encoder.encode_uint32(8)
+        encoder.encode_uint32(-1)
+
+
+def test_encode_string_lone_surrogate():
+    encoder = Encoder()
+    with pytest.raises(LaniInvalidString):
+        encoder.encode_string("honu \ud800")
+    with pytest.raises(LaniInvalidString):
+        encoder.encode_string_slice(["honu", "\ud800"])
+    assert encoder.getvalue() == b""
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        pytest.param("00000000000000000000000000", "00" * 16, id="zero"),
+        pytest.param(
+            "01JZ8V4X3B5N8R9T2K7M6P4Q1S",
+            "0197d1b2746b2d5184e8533d0d625c39",
+            id="value",
+        ),
+        pytest.param(
+            "01jz8v4x3b5n8r9t2k7m6p4q1s",
+            "0197d1b2746b2d5184e8533d0d625c39",
+            id="lower-case",
+        ),
+        pytest.param("7ZZZZZZZZZZZZZZZZZZZZZZZZZ", "ff" * 16, id="max"),
+    ],
+)
+def test_encode_ulid(value: str, expected: str):
+    assert encode(lambda e: e.encode_ulid(value)) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("01JZ8V4X3B5N8R9T2K7M6P4Q1", id="too-short"),
+        pytest.param("8ZZZZZZZZZZZZZZZZZZZZZZZZZ", id="overflow"),
+    ],
+)
+def test_encode_ulid_invalid(value: str):
+    encoder = Encoder()
+    with pytest.raises(LaniInvalidULID, match="Crockford's base32, not"):
+        encoder.encode_ulid(value)
+    assert encoder.getvalue() == b""
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        pytest.param(UUID(int=0), "00" * 16, id="nil"),
+        pytest.param(
+            UUID("f47ac10b-58cc-4372-a567-0e02b2c3d479"),
+            "f47ac10b58cc4372a5670e02b2c3d479",
+            id="value",
+        ),
+        pytest.param(UUID(int=2**128 - 1), "ff" * 16, id="max"),
+    ],
+)
+def test_encode_uuid(value: UUID, expected: str):
+    assert encode(lambda e: e.encode_uuid(value)) == expected
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        pytest.param(None, "00", id="zero-time"),
+        pytest.param(1, "02", id="after-epoch"),
+        pytest.param(-1, "01", id="before-epoch"),
+        pytest.param(1758024000_000000000, "8080e4a9efe0e0e530", id="seconds"),
+        pytest.param(1758024000_123456789, "aab4c29ff0e0e0e530", id="nanoseconds"),
+        pytest.param(MIN_INT64, "ffffffffffffffffff01", id="min"),
+        pytest.param(MAX_INT64, "feffffffffffffffff01", id="max"),
+    ],
+)
+def test_encode_time(value: int | None, expected: str):
+    assert encode(lambda e: e.encode_time(value)) == expected
+
+
+@pytest.mark.parametrize(
+    "value,message",
+    [
+        pytest.param(0, "cannot encode the Unix epoch", id="epoch"),
+        pytest.param(MIN_INT64 - 1, "out of the range", id="before-min"),
+        pytest.param(MAX_INT64 + 1, "out of the range", id="after-max"),
+    ],
+)
+def test_encode_time_unrepresentable(value: int, message: str):
+    encoder = Encoder()
+    with pytest.raises(LaniUnrepresentableTime, match=message):
+        encoder.encode_time(value)
+    assert encoder.getvalue() == b""
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        pytest.param(None, "00", id="nil"),
+        pytest.param(Scalar(0, 0), "010000", id="zero"),
+        pytest.param(Scalar(8, 12), "01080c", id="value"),
+        pytest.param(
+            Scalar(MAX_UINT32, MAX_UINT64),
+            "01ffffffff0fffffffffffffffffff01",
+            id="max",
+        ),
+    ],
+)
+def test_encode_struct(value: Scalar | None, expected: str):
+    assert encode(lambda e: e.encode_struct(value)) == expected
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        pytest.param(None, "00", id="nil"),
+        pytest.param([], "00", id="empty"),
+        pytest.param([Scalar(8, 12)], "0101080c", id="one"),
+        pytest.param(
+            [Scalar(1, 2), None, Scalar(0, 0)], "0301010200010000", id="nil-item"
+        ),
+    ],
+)
+def test_encode_struct_list(value: list[Scalar | None] | None, expected: str):
+    assert encode(lambda e: e.encode_struct_list(value)) == expected
+
+
+def test_encode_struct_failure():
+    """
+    A struct that fails to encode leaves nothing written, not even its flag or the
+    fields it wrote before it failed.
+    """
+    encoder = Encoder()
+    encoder.encode_uint8(1)
+    with pytest.raises(LaniOutOfRange):
+        encoder.encode_struct(Failing())
+    with pytest.raises(LaniOutOfRange):
+        encoder.encode_struct_list([Scalar(8, 12), Failing()])
+    assert encoder.getvalue().hex() == "01"

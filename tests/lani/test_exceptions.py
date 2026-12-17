@@ -13,9 +13,11 @@ from honu.lani.exceptions import (
     LaniError,
     LaniTruncated,
     LaniOutOfRange,
+    LaniInvalidULID,
     LaniInvalidString,
     LaniInvalidVarint,
     LaniInvalidBoolean,
+    LaniUnrepresentableTime,
 )
 
 
@@ -41,6 +43,16 @@ from honu.lani.exceptions import (
             LaniOutOfRange,
             "the value is out of the range of its lani type",
             id="out-of-range",
+        ),
+        pytest.param(
+            LaniInvalidULID,
+            "a lani ULID must be 26 characters of Crockford's base32",
+            id="invalid-ulid",
+        ),
+        pytest.param(
+            LaniUnrepresentableTime,
+            "the time cannot be represented as lani unix nanoseconds",
+            id="unrepresentable-time",
         ),
     ],
 )

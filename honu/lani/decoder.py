@@ -3,6 +3,10 @@ The lani decoder, which reads values in the order a type's fields are encoded (s
 pkg/lani/decode.go in rotationalio/honu).
 """
 
+from uuid import UUID
+from typing import Self, Protocol
+
+from ..ulid import ulid_from_bytes
 from .encoder import MAX_UINT32, VARINT_BITS, VARINT_MASK, VARINT_MORE
 from .exceptions import (
     LaniTruncated,
@@ -11,7 +15,7 @@ from .exceptions import (
     LaniInvalidBoolean,
 )
 
-__all__ = ["Decoder"]
+__all__ = ["Decodable", "Decoder"]
 
 # The longest uvarint of a 64-bit number is ten bytes; the tenth holds only 1 bit.
 MAX_VARINT_LENGTH = 10
@@ -160,6 +164,57 @@ class Decoder:
             self.offset = offset
             raise
 
+    def decode_ulid(self) -> str:
+        """
+        Decodes a ULID from its 16 bytes, as its 26 uppercase characters.
+        """
+        return ulid_from_bytes(self._read(16))
+
+    def decode_uuid(self) -> UUID:
+        """
+        Decodes a UUID from its 16 bytes.
+        """
+        return UUID(bytes=self._read(16))
+
+    def decode_time(self) -> int | None:
+        """
+        Decodes a time from an int64 as nanoseconds since the Unix epoch, or None for
+        0, which is Go's zero time. Use ns_to_datetime to convert it to a datetime.
+        """
+        return self.decode_int64() or None
+
+    def decode_struct[T: Decodable](self, kind: type[T]) -> T | None:
+        """
+        Decodes a struct nested in another struct: None for the byte 00, or for the
+        byte 01, the struct that kind.decode_lani reads from the fields that follow.
+        """
+        offset = self.offset
+        try:
+            if not self.decode_bool():
+                return None
+            return kind.decode_lani(self)
+        except Exception:
+            self.offset = offset
+            raise
+
+    def decode_struct_list[T: Decodable](self, kind: type[T]) -> tuple[T | None, ...]:
+        """
+        Decodes a list of structs from the number of structs as a uvarint followed by
+        each struct as a nested struct, which is None if its not-nil flag is 00. An
+        empty or nil list decodes as an empty tuple.
+        """
+        offset = self.offset
+        try:
+            count = self.decode_uvarint()
+            # Each struct takes at least its one-byte flag, so a count larger than
+            # the bytes that remain is truncated; checking it first bounds the loop.
+            if count > self.remaining:
+                raise LaniTruncated()
+            return tuple(self.decode_struct(kind) for _ in range(count))
+        except Exception:
+            self.offset = offset
+            raise
+
     def _read(self, length: int) -> bytes:
         """
         Returns the next length bytes, and advances the offset past them. Raises
@@ -170,3 +225,13 @@ class Decoder:
         data = bytes(self._data[self.offset : self.offset + length])
         self.offset += length
         return data
+
+
+class Decodable(Protocol):
+    """
+    A type that can be decoded from lani: decode_lani reads its fields, in order,
+    with the decoder's methods, and returns a new instance.
+    """
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self: ...
