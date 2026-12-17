@@ -25,6 +25,7 @@ from .ulid import new_ulid
 from .exceptions import (
     JSON,
     InvalidReply,
+    InvalidRequest,
     InvalidTimeout,
     UnexpectedContentType,
     error_from_reply,
@@ -112,31 +113,50 @@ def build_request(
     path: str,
     *,
     data: object = None,
+    document: bytes | None = None,
+    mime: str = "",
     params: Mapping[str, str] | None = None,
+    headers: Mapping[str, str] | None = None,
     reply: type[Decodable] | None = None,
     request_id: str | None = None,
 ) -> httpx.Request:
     """
-    Returns a request to the path at the endpoint, with the data (if it is not None)
-    encoded as its body, and the headers of the Go client: the User-Agent, the format
-    the reply is accepted in, the accepted language, the Content-Type of the body, and
-    the request ID, which is a new ULID unless one is given.
+    Returns a request to the path at the endpoint, with the headers of the Go client:
+    the User-Agent, the format the reply is accepted in, the accepted language, the
+    Content-Type of the body, and the request ID, which is a new ULID unless one is
+    given. The extra headers are added to these.
+
+    The body is either the data (if it is not None) encoded in the client's format,
+    or a document sent as it is, whose Content-Type is its MIME type. A document
+    without a MIME type is sent without a Content-Type, which the replica rejects.
     """
-    headers = {
+    if data is not None and document is not None:
+        raise InvalidRequest(
+            f"{InvalidRequest.default_message}: a request has data or a document"
+        )
+
+    request_headers = {
         "User-Agent": user_agent(),
         "Accept": decode_format(reply),
         "Accept-Language": ACCEPT_LANGUAGE,
         REQUEST_ID_HEADER: request_id or new_ulid(),
+        **(headers or {}),
     }
 
     content = None
     if data is not None:
         content_type = encode_format(data)
         content = encode(content_type, data)
-        headers["Content-Type"] = content_type
+        request_headers["Content-Type"] = content_type
+    elif document is not None:
+        content = document
+        if mime:
+            request_headers["Content-Type"] = mime
 
     url = httpx.URL(endpoint).join(path)
-    return httpx.Request(method, url, params=params, headers=headers, content=content)
+    return httpx.Request(
+        method, url, params=params, headers=request_headers, content=content
+    )
 
 
 def encode(media_type: str, data: object) -> bytes:

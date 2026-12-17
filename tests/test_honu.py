@@ -28,5 +28,6 @@ def test_object_exports():
     assert honu.CountReply is honu.api.CountReply
     assert honu.Object is honu.objects.Object
     assert honu.ObjectState is honu.objects.ObjectState
-    for name in ("Metadata", "CountReply", "Object", "ObjectState"):
+    assert honu.detect_mime is honu.mime.detect_mime
+    for name in ("Metadata", "CountReply", "Object", "ObjectState", "detect_mime"):
         assert name in honu.__all__

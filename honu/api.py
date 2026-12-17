@@ -14,6 +14,12 @@ from .exceptions import InvalidReply
 
 __all__ = ["CountReply", "Decodable", "StatusReply"]
 
+# The headers of object requests and replies (pkg/api/v1 of rotationalio/honu).
+HEADER_OBJECT_ID = "Honu-Object-ID"
+HEADER_SCHEMA = "Honu-Schema"
+HEADER_OWNER = "Honu-Owner"
+HEADER_GROUP = "Honu-Group"
+
 
 class Decodable(Protocol):
     """

@@ -7,10 +7,13 @@ import time
 
 import pytest
 
-from honu.ulid import ENCODING, MAX_TIMESTAMP, new_ulid
+from honu.ulid import ENCODING, MAX_TIMESTAMP, is_ulid, new_ulid
 
 # cspell:disable-next-line
 ULID_PATTERN = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
+
+# A ULID that a v0.8.0 replica assigned to an object.
+ULID = "01KCDH9B8XQ0A1N7V5JZQ2R3T0"
 
 
 def decode_timestamp(ulid: str) -> int:
@@ -68,3 +71,28 @@ def test_new_ulid_unique_and_sortable():
 
     # The random part makes ULIDs from the same millisecond unique.
     assert len({new_ulid(1_000_000) for _ in range(1000)}) == 1000
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        pytest.param(ULID, True, id="ulid"),
+        pytest.param(ULID.lower(), True, id="lower-case"),
+        pytest.param("00000000000000000000000000", True, id="zero"),
+        pytest.param("7ZZZZZZZZZZZZZZZZZZZZZZZZZ", True, id="max"),
+        pytest.param("8ZZZZZZZZZZZZZZZZZZZZZZZZZ", False, id="overflow"),
+        pytest.param("", False, id="empty"),
+        pytest.param(ULID[:-1], False, id="too-short"),
+        pytest.param(ULID + "0", False, id="too-long"),
+        pytest.param(ULID[:-1] + "U", False, id="letter-u"),
+        pytest.param(ULID[:-1] + "!", False, id="punctuation"),
+        pytest.param(ULID[:-1] + "\u0660", False, id="non-ascii-digit"),
+    ],
+)
+def test_is_ulid(value: str, expected: bool):
+    assert is_ulid(value) is expected
+
+
+def test_new_ulid_is_ulid():
+    assert is_ulid(new_ulid())
+    assert is_ulid(new_ulid(MAX_TIMESTAMP))

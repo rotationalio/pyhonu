@@ -27,6 +27,7 @@ from honu.exceptions import (
     APIError,
     NotFound,
     InvalidReply,
+    InvalidRequest,
     ServiceUnavailable,
     UnexpectedContentType,
 )
@@ -88,6 +89,50 @@ def test_build_request_with_data():
     assert request.headers["Content-Type"] == "application/json"
     assert json.loads(request.content) == data
     assert request.headers["Content-Length"] == str(len(request.content))
+
+
+@pytest.mark.parametrize(
+    "document,mime",
+    [
+        pytest.param(b'{"name": "Mallard"}', "application/json", id="json"),
+        pytest.param("quack 🦆".encode(), "text/plain; charset=utf-8", id="text"),
+        pytest.param(b"\x00\xff", "application/octet-stream", id="binary"),
+        pytest.param(b"", "text/plain", id="empty"),
+    ],
+)
+def test_build_request_with_document(document: bytes, mime: str):
+    """
+    A document is sent as it is, with its MIME type as the Content-Type.
+    """
+    request = build_request(
+        ENDPOINT, "POST", "/v1/db/reef/clct/ducks/obj", document=document, mime=mime
+    )
+    assert request.content == document
+    assert request.headers["Content-Type"] == mime
+    assert request.headers["Content-Length"] == str(len(document))
+
+
+def test_build_request_with_document_without_mime():
+    """
+    A document without a MIME type has no Content-Type, so the replica rejects it.
+    """
+    request = build_request(ENDPOINT, "POST", "/obj", document=b"quack")
+    assert request.content == b"quack"
+    assert "Content-Type" not in request.headers
+
+
+def test_build_request_with_data_and_document():
+    with pytest.raises(InvalidRequest, match="a request has data or a document"):
+        build_request(ENDPOINT, "POST", "/obj", data={}, document=b"quack")
+
+
+def test_build_request_with_headers():
+    request = build_request(
+        ENDPOINT, "PUT", "/obj", headers={"If-Match": '"1.2"', "Honu-Owner": "me"}
+    )
+    assert request.headers["If-Match"] == '"1.2"'
+    assert request.headers["Honu-Owner"] == "me"
+    assert request.headers["Accept"] == "application/json"
 
 
 def test_build_request_with_params():
