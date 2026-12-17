@@ -9,7 +9,7 @@ from .api import Reply, CountReply, StatusReply, StreamStatus, RestoreRequest
 from .dsn import DSN, TLSMode, parse_dsn
 from .lani import Timestamp
 from .mime import detect_mime
-from .client import Client, AsyncClient
+from .client import Client, AsyncClient, ObjectStream, AsyncObjectStream
 from .objects import Object, ObjectState
 from .metadata import (
     Field,
@@ -86,6 +86,7 @@ __all__ = [
     "AlreadyExists",
     "APIError",
     "AsyncClient",
+    "AsyncObjectStream",
     "CertificateConflict",
     "CertificateKeyPair",
     "Client",
@@ -135,6 +136,7 @@ __all__ = [
     "NotReady",
     "Object",
     "ObjectState",
+    "ObjectStream",
     "Publisher",
     "Reply",
     "RequestFailed",

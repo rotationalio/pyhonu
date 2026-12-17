@@ -10,8 +10,11 @@ import msgpack
 
 import honu
 
+from honu.api import Reply
+from honu.lani import marshal
 from honu.exceptions import (
     JSON,
+    LANI,
     MSGPACK,
     Deleted,
     APIError,
@@ -399,8 +402,12 @@ def reply(
     error: object = None, errors: object = None, content_type: str = JSON
 ) -> bytes:
     """
-    Returns an error reply as the server writes it, in JSON or msgpack.
+    Returns an error reply as the server writes it, in JSON, msgpack, or lani. Lani
+    has no way to write a malformed detail, so the lani reply leaves them out.
     """
+    if content_type == LANI:
+        return marshal(lani_reply(error, errors))
+
     body: dict[str, object] = {"success": False}
     if error is not None:
         body["error"] = error
@@ -414,8 +421,24 @@ def reply(
     return json.dumps(body).encode("utf-8")
 
 
-# Each reply test runs with a reply in JSON and in msgpack.
-FORMATS = [pytest.param(JSON, id="json"), pytest.param(MSGPACK, id="msgpack")]
+def lani_reply(error: object, errors: object) -> Reply:
+    details: list[ErrorDetail] = []
+    if isinstance(errors, list):
+        for detail in errors:
+            if isinstance(detail, dict):
+                field, message = detail.get("field"), detail.get("error")
+                if isinstance(field, str) and isinstance(message, str):
+                    details.append(ErrorDetail(field=field, error=message))
+    message = error if isinstance(error, str) else ""
+    return Reply(success=False, error=message, errors=tuple(details))
+
+
+# Each reply test runs with a reply in JSON, msgpack, and lani.
+FORMATS = [
+    pytest.param(JSON, id="json"),
+    pytest.param(MSGPACK, id="msgpack"),
+    pytest.param(LANI, id="lani"),
+]
 
 
 @pytest.mark.parametrize("content_type", FORMATS)
@@ -523,12 +546,35 @@ def test_error_from_reply_status_code(
             id="json-suffix",
         ),
         pytest.param(b"404 page not found", "text/plain", "Not Found", id="text"),
-        pytest.param(b"\x01\x00", "application/honu+lani", "Not Found", id="lani"),
+        pytest.param(
+            reply("collection not found", content_type=LANI),
+            "application/honu+lani",
+            "collection not found",
+            id="lani",
+        ),
+        pytest.param(
+            reply("collection not found", content_type=LANI),
+            "Application/Honu+Lani; charset=binary",
+            "collection not found",
+            id="lani-with-parameters",
+        ),
+        pytest.param(b"", LANI, "Not Found", id="empty-lani"),
+        pytest.param(b"\x01\x00", LANI, "Not Found", id="lani-no-error"),
+        pytest.param(b"\x05\x00\x03abc", LANI, "Not Found", id="truncated-lani"),
+        pytest.param(
+            reply("collection not found", content_type=LANI) + b"\x00",
+            LANI,
+            "Not Found",
+            id="lani-extra-data",
+        ),
+        pytest.param(
+            reply("collection not found"), LANI, "Not Found", id="json-as-lani"
+        ),
     ],
 )
 def test_error_from_reply_body(content: bytes, content_type: str | None, message: str):
     """
-    The message comes from an error reply in JSON or msgpack, and is the standard
+    The message comes from an error reply in JSON, msgpack, or lani, and is the standard
     text for the status code if the reply has no message, cannot be decoded, or is in
     another format.
     """
@@ -604,7 +650,8 @@ def test_error_from_reply_details_without_message(content_type: str):
         pytest.param(" ", JSON, id="spaces-are-json"),
         pytest.param("application/problem+json", None, id="json-suffix"),
         pytest.param("application/x-msgpack", None, id="x-msgpack"),
-        pytest.param("application/honu+lani", None, id="lani"),
+        pytest.param("application/honu+lani", LANI, id="lani"),
+        pytest.param("Application/Honu+Lani; x=y", LANI, id="lani-params"),
         pytest.param("text/plain", None, id="text"),
     ],
 )

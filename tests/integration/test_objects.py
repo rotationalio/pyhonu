@@ -415,3 +415,151 @@ async def test_async_count_objects(async_honu: AsyncClient):
 
     with pytest.raises(NotFound):
         await async_honu.count_objects("geese")
+
+
+##########################################################################
+## List
+##########################################################################
+
+DUCKS = (b"mallard", b"teal", b"wigeon", b"pintail", b"gadwall")
+
+
+def create_ducks(client: Client) -> list[str]:
+    """
+    Creates an object for each duck, deletes the second and destroys the fourth in
+    object ID order, and returns the object IDs in that order.
+    """
+    ids = sorted(object_id(client.create_object("ducks", duck, TEXT)) for duck in DUCKS)
+    client.delete_object("ducks", ids[1])
+    client.destroy_object("ducks", ids[3])
+    return ids
+
+
+def ids_of(objects: list[honu.Object]) -> list[str]:
+    return [object_id(obj.metadata) for obj in objects]
+
+
+def test_list_objects(honu_client: Client):
+    """
+    The latest version of each object, in object ID order: only live objects by
+    default, deleted and destroyed objects if asked, and from a start ID.
+    """
+    assert list(honu_client.list_objects("ducks")) == []
+
+    ids = create_ducks(honu_client)
+    cases = [
+        ({}, [ids[0], ids[2], ids[4]]),
+        ({"tombstones": True}, [ids[0], ids[1], ids[2], ids[4]]),
+        ({"destroyed": True}, ids),
+        ({"start": ids[2]}, [ids[2], ids[4]]),
+        ({"start": ids[1], "destroyed": True}, ids[1:]),
+    ]
+    for options, expected in cases:
+        assert ids_of(list(honu_client.list_objects("ducks", **options))) == expected
+
+    # The documents and the metadata of the listed objects are decoded.
+    objects = honu_client.list_objects("ducks", destroyed=True)
+    listed = list(objects)
+    for obj in (listed[0], listed[2], listed[4]):
+        assert obj.metadata.mime == TEXT
+        assert obj.data in DUCKS
+    assert listed[1].metadata.is_tombstone
+    assert not listed[1].metadata.is_destroyed
+    assert listed[3].metadata.is_destroyed
+    assert objects.status is not None
+    assert objects.status.count == 5
+
+    with pytest.raises(NotFound, match=NO_COLLECTION):
+        list(honu_client.list_objects("geese"))
+
+
+@pytest.mark.anyio
+async def test_async_list_objects(async_honu: AsyncClient):
+    assert [obj async for obj in async_honu.list_objects("ducks")] == []
+
+    ids = sorted(
+        [
+            object_id(await async_honu.create_object("ducks", duck, TEXT))
+            for duck in DUCKS[:3]
+        ]
+    )
+    await async_honu.delete_object("ducks", ids[1])
+
+    async with async_honu.list_objects("ducks", tombstones=True) as objects:
+        listed = [obj async for obj in objects]
+    assert ids_of(listed) == ids
+    assert listed[1].metadata.is_tombstone
+
+    with pytest.raises(NotFound, match=NO_COLLECTION):
+        await anext(async_honu.list_objects("geese"))
+
+
+def test_list_objects_stops_early(honu_client: Client):
+    """
+    Stopping a list early closes its stream, so the client can send the next
+    request.
+    """
+    for i in range(20):
+        honu_client.create_object("ducks", f"duck {i}".encode(), TEXT)
+
+    read = 0
+    for _ in honu_client.list_objects("ducks"):
+        read += 1
+        if read == 3:
+            break
+    assert read == 3
+    assert honu_client.count_objects("ducks") == 20
+
+    with honu_client.list_objects("ducks") as objects:
+        next(objects)
+    assert honu_client.count_objects("ducks") == 20
+
+
+@pytest.mark.anyio
+async def test_async_list_objects_stops_early(async_honu: AsyncClient):
+    for i in range(20):
+        await async_honu.create_object("ducks", f"duck {i}".encode(), TEXT)
+
+    async with async_honu.list_objects("ducks") as objects:
+        await anext(objects)
+        await anext(objects)
+    assert await async_honu.count_objects("ducks") == 20
+
+
+def test_list_versions(honu_client: Client):
+    """
+    The versions of an object from the newest to the oldest, including its
+    tombstone; a destroyed object has only its destroy marker.
+    """
+    mallard = object_id(honu_client.create_object("ducks", b"v1", TEXT))
+    for doc in (b"v2", b"v3"):
+        honu_client.update_object("ducks", mallard, doc, TEXT)
+    honu_client.delete_object("ducks", mallard)
+
+    versions = list(honu_client.list_versions("ducks", mallard))
+    assert len(versions) == 4
+    assert versions[0].metadata.is_tombstone
+    assert [obj.data for obj in versions[1:]] == [b"v3", b"v2", b"v1"]
+    scalars = [version(obj.metadata) for obj in versions]
+    assert scalars == sorted(scalars, reverse=True)
+    assert len(set(scalars)) == 4
+
+    honu_client.destroy_object("ducks", mallard)
+    versions = list(honu_client.list_versions("ducks", mallard))
+    assert len(versions) == 1
+    assert versions[0].metadata.is_destroyed
+
+    with pytest.raises(NotFound):
+        list(honu_client.list_versions("ducks", new_ulid()))
+
+
+@pytest.mark.anyio
+async def test_async_list_versions(async_honu: AsyncClient):
+    mallard = object_id(await async_honu.create_object("ducks", b"v1", TEXT))
+    await async_honu.update_object("ducks", mallard, b"v2", TEXT)
+
+    versions = [obj async for obj in async_honu.list_versions("ducks", mallard)]
+    assert [obj.data for obj in versions] == [b"v2", b"v1"]
+
+    with pytest.raises(NotFound):
+        await anext(async_honu.list_versions("ducks", new_ulid()))

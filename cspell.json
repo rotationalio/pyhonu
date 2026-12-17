@@ -70,8 +70,10 @@
     "שלום"
   ],
   "ignoreWords": [
+    "aclose",
     "addext",
     "addopts",
+    "aread",
     "CAcreateserial",
     "cadata",
     "caplog",

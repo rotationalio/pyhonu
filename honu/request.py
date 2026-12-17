@@ -19,25 +19,29 @@ from collections.abc import Mapping, Callable, Iterator
 
 import httpx
 
-from .api import Decodable, StatusReply
+from .api import Decodable, StatusReply, StreamStatus
 from .dsn import DSN, quoted
 from .ulid import new_ulid
 from .objects import Object, ObjectState
 from .metadata import Metadata
 from .exceptions import (
     JSON,
+    LANI,
     Deleted,
     InvalidReply,
     InvalidRequest,
     InvalidTimeout,
     UnexpectedContentType,
     error_from_reply,
+    error_from_status,
 )
 
 __all__ = [
     "backoff",
     "build_request",
     "check_reply",
+    "check_stream",
+    "check_stream_status",
     "decode_format",
     "decode_object",
     "decode_object_state",
@@ -186,6 +190,31 @@ def check_reply(response: httpx.Response) -> None:
         if isinstance(error, Deleted):
             error.tombstone = read_tombstone(response.headers)
         raise error
+
+
+def check_stream(response: httpx.Response) -> None:
+    """
+    Raises the APIError of a reply to a stream request whose status code is not 2xx
+    (see check_reply), and UnexpectedContentType if the reply is not lani, the only
+    format the client reads streams in. The body of a reply that is not 2xx must have
+    been read.
+    """
+    check_reply(response)
+    content_type = response.headers.get("Content-Type", "")
+    if media_type(content_type) != LANI:
+        raise UnexpectedContentType(
+            f"{UnexpectedContentType.default_message}: {quoted(content_type)}"
+        )
+
+
+def check_stream_status(status: StreamStatus) -> None:
+    """
+    Raises the APIError of a stream that the replica ended early: its status frame
+    has the status code and the message of the error that ended it (see
+    error_from_status). A 2xx status means that every object was sent.
+    """
+    if not 200 <= status.code < 300:
+        raise error_from_status(status.code, status.message)
 
 
 def read_tombstone(headers: httpx.Headers) -> Metadata | None:
