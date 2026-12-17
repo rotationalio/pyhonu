@@ -72,6 +72,7 @@
   "ignoreWords": [
     "addext",
     "addopts",
+    "aread",
     "CAcreateserial",
     "cadata",
     "caplog",

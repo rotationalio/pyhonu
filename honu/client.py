@@ -15,7 +15,13 @@ import logging
 from types import TracebackType
 from typing import Self
 from urllib.parse import quote
-from collections.abc import Callable, Iterator, Generator
+from collections.abc import (
+    Callable,
+    Iterator,
+    Awaitable,
+    Generator,
+    AsyncGenerator,
+)
 
 import httpx
 
@@ -65,7 +71,7 @@ from .exceptions import (
     TLSOptionsConflict,
 )
 
-__all__ = ["AsyncClient", "Client", "ObjectStream"]
+__all__ = ["AsyncClient", "AsyncObjectStream", "Client", "ObjectStream"]
 
 logger = logging.getLogger("honu")
 
@@ -1098,7 +1104,40 @@ class AsyncClient(BaseClient):
         request = self._count_objects_request(collection_id)
         return read_reply(await self._send(request), CountReply).count
 
-    async def _send(self, request: httpx.Request) -> httpx.Response:
+    def list_objects(
+        self,
+        collection_id: str,
+        *,
+        start: str | None = None,
+        tombstones: bool = False,
+        destroyed: bool = False,
+    ) -> "AsyncObjectStream":
+        """
+        Returns an async iterator over the latest version of each object in the
+        collection (see Client.list_objects). The method is not a coroutine: the
+        request is sent when the iteration starts::
+
+            async with client.list_objects("ducks") as objects:
+                async for obj in objects:
+                    print(obj.metadata.object_id, obj.data)
+        """
+        request = self._list_objects_request(
+            collection_id, start, tombstones, destroyed
+        )
+        return AsyncObjectStream(self._open_stream, request)
+
+    def list_versions(self, collection_id: str, object_id: str) -> "AsyncObjectStream":
+        """
+        Returns an async iterator over every stored version of the object, from the
+        newest to the oldest (see Client.list_versions). The method is not a
+        coroutine: the request is sent when the iteration starts.
+        """
+        request = self._list_versions_request(collection_id, object_id)
+        return AsyncObjectStream(self._open_stream, request)
+
+    async def _send(
+        self, request: httpx.Request, stream: bool = False
+    ) -> httpx.Response:
         """
         Sends a request and reads its reply (see Client._send).
         """
@@ -1106,7 +1145,7 @@ class AsyncClient(BaseClient):
             raise ClientClosed()
 
         try:
-            return await self._http.send(request)
+            return await self._http.send(request, stream=stream)
         except httpx.TransportError as err:
             raise RequestFailed.from_error(err) from err
         except ssl.SSLError as err:
@@ -1116,6 +1155,24 @@ class AsyncClient(BaseClient):
             error = httpx.ReadError(str(err), request=request)
             error.__cause__ = err
             raise RequestFailed.from_error(error) from error
+
+    async def _open_stream(self, request: httpx.Request) -> httpx.Response:
+        """
+        Sends a stream request and returns its reply once the replica has started the
+        stream (see Client._open_stream).
+        """
+        response = await self._send(request, stream=True)
+        try:
+            if not response.is_success:
+                await response.aread()
+            check_stream(response)
+        except httpx.TransportError as err:
+            await response.aclose()
+            raise RequestFailed.from_error(err) from err
+        except BaseException:
+            await response.aclose()
+            raise
+        return response
 
     async def close(self) -> None:
         """
@@ -1230,6 +1287,85 @@ def read_stream(
         raise RequestFailed.from_error(err) from err
     finally:
         response.close()
+    check_stream_status(status)
+
+
+class AsyncObjectStream:
+    """
+    An async iterator over the objects of a stream, such as the reply to
+    AsyncClient.list_objects or AsyncClient.list_versions, which behaves as
+    ObjectStream does.
+
+    An async for loop that stops early leaves the reply to be closed later by the
+    event loop, once the stream is no longer used. To close it at a set point, call
+    aclose or use the stream as an async context manager::
+
+        async with client.list_objects("ducks") as objects:
+            first = await anext(objects)
+    """
+
+    def __init__(
+        self,
+        open_stream: Callable[[httpx.Request], Awaitable[httpx.Response]],
+        request: httpx.Request,
+    ) -> None:
+        # As in ObjectStream, the generator does not hold the stream.
+        self._reader = ObjectStreamReader()
+        self._objects = async_read_stream(open_stream, request, self._reader)
+
+    @property
+    def status(self) -> StreamStatus | None:
+        """
+        The status frame of the stream, once it has been read, or None before.
+        """
+        return self._reader.status
+
+    def __aiter__(self) -> Self:
+        return self
+
+    async def __anext__(self) -> Object:
+        return await anext(self._objects)
+
+    async def aclose(self) -> None:
+        """
+        Closes the stream and its reply. Closing a stream twice, or before it has
+        started, does nothing.
+        """
+        await self._objects.aclose()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        await self.aclose()
+
+
+async def async_read_stream(
+    open_stream: Callable[[httpx.Request], Awaitable[httpx.Response]],
+    request: httpx.Request,
+    reader: ObjectStreamReader,
+) -> AsyncGenerator[Object]:
+    """
+    Sends the request and returns the objects of its stream as they arrive (see
+    read_stream).
+    """
+    response = await open_stream(request)
+    try:
+        # As in read_stream, each chunk is yielded as it arrives.
+        async for chunk in response.aiter_bytes():
+            reader.feed(chunk)
+            for obj in reader:
+                yield obj
+        status = reader.close()
+    except httpx.TransportError as err:
+        raise RequestFailed.from_error(err) from err
+    finally:
+        await response.aclose()
     check_stream_status(status)
 
 
