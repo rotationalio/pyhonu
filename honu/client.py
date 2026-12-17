@@ -208,7 +208,7 @@ class BaseClient:
         return self._request(
             "POST",
             DATABASES_PATH,
-            data=database.to_json(),
+            data=database,
             reply=Database,
         )
 
@@ -241,7 +241,7 @@ class BaseClient:
         return self._request(
             "POST",
             self._collections_path(),
-            data=collection.to_json(),
+            data=collection,
             reply=Collection,
         )
 
@@ -266,7 +266,7 @@ class BaseClient:
         return self._request(
             "PUT",
             self._collection_path(identifier),
-            data=collection.to_json(),
+            data=collection,
             reply=Collection,
         )
 
@@ -391,7 +391,7 @@ class BaseClient:
         return self._request(
             "POST",
             path,
-            data=RestoreRequest(version=str(version)).to_json(),
+            data=RestoreRequest(version=str(version)),
             reply=Metadata,
         )
 

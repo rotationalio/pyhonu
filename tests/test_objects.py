@@ -17,6 +17,7 @@ import pytest
 from mocks import DSN as NO_DATABASE_DSN
 from mocks import Replies
 
+from honu.api import RestoreRequest
 from honu.lani import Timestamp, marshal, unmarshal
 from honu.client import Client, AsyncClient
 from honu.objects import Object, ObjectState
@@ -382,8 +383,8 @@ OPERATIONS = [
         lambda: reply(200, "updated.json"),
         "POST",
         f"{OBJECT_PATH}/ver",
-        b'{"version":"1.2"}',
-        JSON,
+        marshal(RestoreRequest(version="1.2")),
+        LANI,
         {},
         id="restore-version",
     ),

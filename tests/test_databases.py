@@ -16,10 +16,12 @@ import pytest
 
 from mocks import DSN, Replies
 
-from honu.lani import marshal
+from honu.lani import marshal, unmarshal
 from honu.client import Client, AsyncClient
+from honu.request import DEFAULT_FORMAT
 from honu.metadata import Scalar, Database, Compression, CompressionAlgorithm
 from honu.exceptions import (
+    JSON,
     LANI,
     APIError,
     NotFound,
@@ -42,12 +44,16 @@ def reply(status: int = 200, name: str | None = "minimal.json") -> httpx.Respons
     return httpx.Response(status, json=load(name))
 
 
-def mock_client(handler: Replies, dsn: str = DSN) -> Client:
-    return Client(dsn, transport=httpx.MockTransport(handler))
+def mock_client(
+    handler: Replies, dsn: str = DSN, format: str = DEFAULT_FORMAT
+) -> Client:
+    return Client(dsn, format=format, transport=httpx.MockTransport(handler))
 
 
-def mock_async_client(handler: Replies, dsn: str = DSN) -> AsyncClient:
-    return AsyncClient(dsn, transport=httpx.MockTransport(handler))
+def mock_async_client(
+    handler: Replies, dsn: str = DSN, format: str = DEFAULT_FORMAT
+) -> AsyncClient:
+    return AsyncClient(dsn, format=format, transport=httpx.MockTransport(handler))
 
 
 # Each database method: its name and arguments, the reply it gets, and the method,
@@ -187,8 +193,8 @@ def check_request(
         assert request.content == b""
         assert "Content-Type" not in request.headers
     else:
-        assert request.headers["Content-Type"] == "application/json"
-        assert json.loads(request.content) == body
+        assert request.headers["Content-Type"] == LANI
+        assert unmarshal(request.content, Database) == Database.from_json(body)
 
 
 @pytest.mark.parametrize("name,args,factory,method,path,body", OPERATIONS)
@@ -268,6 +274,17 @@ def test_list_databases_empty():
     """
     with mock_client(Replies([httpx.Response(200, json=[])])) as client:
         assert client.list_databases() == []
+
+
+def test_create_database_json_format():
+    handler = Replies([reply(201)])
+    with mock_client(handler, format=JSON) as client:
+        client.create_database(Database("reef", flags=1))
+
+    request = handler.requests[0]
+    assert request.headers["Accept"] == JSON
+    assert request.headers["Content-Type"] == JSON
+    assert json.loads(request.content) == {"name": "reef", "flags": 1}
 
 
 def test_list_databases_lani():
@@ -435,7 +452,9 @@ def test_create_database_invalid_name():
         client.create_database("two words")
     assert info.value.status_code == 400
     assert info.value.details == (ErrorDetail(field="name", error=message),)
-    assert json.loads(handler.requests[0].content) == {"name": "two words"}
+    assert unmarshal(handler.requests[0].content, Database) == Database(
+        name="two words"
+    )
 
 
 @pytest.mark.parametrize("name", ["retrieve_database", "drop_database"])
