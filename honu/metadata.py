@@ -29,8 +29,16 @@ from enum import StrEnum
 from typing import Any, Self
 from datetime import UTC, datetime
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from collections.abc import Mapping, Callable
 
+from .api import (
+    HEADER_GROUP,
+    HEADER_OWNER,
+    HEADER_SCHEMA,
+    HEADER_CREATED,
+    HEADER_OBJECT_ID,
+)
 from .exceptions import InvalidReply
 
 __all__ = [
@@ -697,6 +705,41 @@ class Metadata:
             modified=reader.time("modified"),
         )
 
+    @classmethod
+    def from_headers(cls, headers: Mapping[str, str], tombstone: bool = False) -> Self:
+        """
+        Returns the metadata that a replica sends as the headers of a reply to a
+        retrieve, or raises InvalidReply. The headers hold only part of the metadata:
+
+        - The object ID (Honu-Object-ID) and the version's scalar (ETag), which are
+          required.
+        - The MIME type (Content-Type), the schema (Honu-Schema), the owner and group
+          (Honu-Owner and Honu-Group), and when the object was created
+          (Honu-Created), if they are set.
+        - When the version was written (Last-Modified), to the second.
+
+        The other fields, including the collection ID, are not set. The headers'
+        names are case-insensitive if they are an httpx.Headers, as in a reply.
+
+        With tombstone, the headers are those of a 410 reply for a deleted object,
+        and describe its tombstone: the version is a tombstone, and the Content-Type
+        is that of the error, not a MIME type. The headers do not tell whether the
+        object was destroyed, so is_destroyed is False.
+        """
+        reader = HeaderReader(headers)
+        etag = reader.string("ETag", required=True)
+        schema = reader.string(HEADER_SCHEMA)
+        return cls(
+            object_id=reader.ulid(HEADER_OBJECT_ID, required=True),
+            version=Version(scalar=Scalar.parse_etag(etag), tombstone=tombstone),
+            schema=SchemaVersion.parse_header(schema) if schema else None,
+            mime="" if tombstone else reader.string("Content-Type"),
+            owner=reader.ulid(HEADER_OWNER),
+            group=reader.ulid(HEADER_GROUP),
+            created=reader.time(HEADER_CREATED),
+            modified=reader.http_date("Last-Modified"),
+        )
+
     def to_json(self) -> JSONObject:
         return compact(
             oid=self.object_id,
@@ -828,6 +871,51 @@ class Reader:
         if not isinstance(value, list):
             raise self.error(key, "must be a list")
         return value
+
+
+class HeaderReader:
+    """
+    Reads the headers of a reply, raising InvalidReply, which names the header, if a
+    header is not valid. A missing or empty header is not set unless it is required.
+    """
+
+    def __init__(self, headers: Mapping[str, str]) -> None:
+        self.headers = headers
+
+    def error(self, key: str, issue: str) -> InvalidReply:
+        return invalid(f"the {key} header {issue}")
+
+    def string(self, key: str, required: bool = False) -> str:
+        value = self.headers.get(key, "").strip()
+        if not value and required:
+            raise self.error(key, "is required")
+        return value
+
+    def ulid(self, key: str, required: bool = False) -> str | None:
+        value = self.string(key, required)
+        if value in ("", ZERO_ULID):
+            return None
+        if len(value) != ULID_LENGTH:
+            raise self.error(key, "must be a ULID of 26 characters")
+        return value
+
+    def time(self, key: str) -> datetime | None:
+        # An RFC 3339 time, read as Reader.time reads the times of JSON replies.
+        value = self.string(key)
+        try:
+            return Reader({key: value}, "headers").time(key)
+        except InvalidReply as err:
+            raise self.error(key, "must be an RFC 3339 time") from err
+
+    def http_date(self, key: str) -> datetime | None:
+        value = self.string(key)
+        if not value:
+            return None
+        try:
+            parsed = parsedate_to_datetime(value)
+        except (TypeError, ValueError) as err:
+            raise self.error(key, "must be an HTTP date") from err
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def invalid(issue: str) -> InvalidReply:

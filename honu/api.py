@@ -19,6 +19,8 @@ HEADER_OBJECT_ID = "Honu-Object-ID"
 HEADER_SCHEMA = "Honu-Schema"
 HEADER_OWNER = "Honu-Owner"
 HEADER_GROUP = "Honu-Group"
+HEADER_CREATED = "Honu-Created"
+HEADER_DESTROY = "Honu-Destroy"
 
 
 class Decodable(Protocol):

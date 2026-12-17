@@ -23,6 +23,7 @@ from .api import (
     HEADER_GROUP,
     HEADER_OWNER,
     HEADER_SCHEMA,
+    HEADER_DESTROY,
     HEADER_OBJECT_ID,
     CountReply,
     StatusReply,
@@ -33,6 +34,7 @@ from .mime import AUTO, detect_mime
 from .ulid import is_ulid
 from .certs import PathLike, CertFiles
 from .names import canonical_name
+from .objects import Object, ObjectState
 from .request import (
     STATUS_PATH,
     WAIT_FOR_READY_TIMEOUT,
@@ -41,8 +43,10 @@ from .request import (
     read_reply,
     check_reply,
     build_request,
+    decode_object,
     decode_status,
     request_timeout,
+    decode_object_state,
 )
 from .metadata import Scalar, Database, Metadata, Collection, SchemaVersion
 from .transport import PreferTransport, AsyncPreferTransport
@@ -304,6 +308,44 @@ class BaseClient:
             headers=headers,
             reply=Metadata,
         )
+
+    def _object_exists_request(
+        self, collection_id: str, object_id: str
+    ) -> httpx.Request:
+        """
+        Returns a HEAD request for the state of the object.
+        """
+        path = self._object_path(collection_id, object_id)
+        return build_request(self.endpoint, "HEAD", path)
+
+    def _retrieve_object_request(
+        self, collection_id: str, object_id: str
+    ) -> httpx.Request:
+        """
+        Returns a request for the latest version of the object and its document,
+        which the replica sends in the document's own type.
+        """
+        path = self._object_path(collection_id, object_id)
+        return build_request(self.endpoint, "GET", path, headers={"Accept": "*/*"})
+
+    def _retrieve_metadata_request(
+        self, collection_id: str, object_id: str
+    ) -> httpx.Request:
+        """
+        Returns a request for the metadata of the latest version of the object.
+        """
+        path = f"{self._object_path(collection_id, object_id)}/meta"
+        return build_request(self.endpoint, "GET", path, reply=Metadata)
+
+    def _delete_object_request(
+        self, collection_id: str, object_id: str, destroy: bool
+    ) -> httpx.Request:
+        """
+        Returns a request that deletes the object, or destroys it.
+        """
+        path = self._object_path(collection_id, object_id)
+        headers = {HEADER_DESTROY: "true"} if destroy else None
+        return build_request(self.endpoint, "DELETE", path, headers=headers)
 
     def _count_objects_request(self, collection_id: str) -> httpx.Request:
         """
@@ -637,6 +679,68 @@ class Client(BaseClient):
         )
         return read_reply(self._send(request), Metadata)
 
+    def object_exists(self, collection_id: str, object_id: str) -> ObjectState:
+        """
+        Returns whether the object is live, deleted, or was never stored, without
+        reading its document::
+
+            if client.object_exists("ducks", object_id) is honu.ObjectState.LIVE:
+                ...
+
+        A destroyed object is DELETED. Since the replica replies without a body, an
+        object in a collection that does not exist is NOT_FOUND. Raises the APIError
+        of any other reply, and InvalidRequest without sending a request if the
+        object ID is not a ULID.
+        """
+        request = self._object_exists_request(collection_id, object_id)
+        return decode_object_state(self._send(request))
+
+    def retrieve_object(self, collection_id: str, object_id: str) -> Object:
+        """
+        Returns the latest version of the object: its document as bytes, and its
+        metadata, which the replica sends as headers (see Metadata.from_headers)::
+
+            obj = client.retrieve_object("ducks", object_id)
+            if obj.metadata.mime == "application/json":
+                duck = json.loads(obj.data)
+
+        The metadata has the object ID, version scalar, MIME type, schema, owner,
+        group, and times; use retrieve_metadata for all of it. Raises NotFound if the
+        object was never stored, Deleted if it was deleted or destroyed, and
+        InvalidRequest without sending a request if the object ID is not a ULID.
+        """
+        request = self._retrieve_object_request(collection_id, object_id)
+        return decode_object(self._send(request))
+
+    def retrieve_metadata(self, collection_id: str, object_id: str) -> Metadata:
+        """
+        Returns the metadata of the latest version of the object, without its
+        document. Raises the errors of retrieve_object.
+        """
+        request = self._retrieve_metadata_request(collection_id, object_id)
+        return read_reply(self._send(request), Metadata)
+
+    def delete_object(self, collection_id: str, object_id: str) -> None:
+        """
+        Deletes the object by writing a tombstone as its latest version; its earlier
+        versions are kept. Creating an object with its ID creates it again. Raises
+        NotFound if the object was never stored or is already deleted, and
+        InvalidRequest without sending a request if the object ID is not a ULID.
+        """
+        request = self._delete_object_request(collection_id, object_id, False)
+        check_reply(self._send(request))
+
+    def destroy_object(self, collection_id: str, object_id: str) -> None:
+        """
+        Removes every version of the object, leaving a destroy marker that
+        replicates, so that other replicas destroy the object too. A deleted object
+        can be destroyed. Raises NotFound if the object was never stored or is
+        already destroyed, and InvalidRequest without sending a request if the
+        object ID is not a ULID.
+        """
+        request = self._delete_object_request(collection_id, object_id, True)
+        check_reply(self._send(request))
+
     def count_objects(self, collection_id: str) -> int:
         """
         Returns the number of live objects in the collection with the ID or name;
@@ -851,6 +955,42 @@ class AsyncClient(BaseClient):
             collection_id, object_id, data, mime, expected, schema, owner, group
         )
         return read_reply(await self._send(request), Metadata)
+
+    async def object_exists(self, collection_id: str, object_id: str) -> ObjectState:
+        """
+        Returns whether an object is live, deleted, or was never stored (see
+        Client.object_exists).
+        """
+        request = self._object_exists_request(collection_id, object_id)
+        return decode_object_state(await self._send(request))
+
+    async def retrieve_object(self, collection_id: str, object_id: str) -> Object:
+        """
+        Returns the latest version of an object (see Client.retrieve_object).
+        """
+        request = self._retrieve_object_request(collection_id, object_id)
+        return decode_object(await self._send(request))
+
+    async def retrieve_metadata(self, collection_id: str, object_id: str) -> Metadata:
+        """
+        Returns the metadata of an object (see Client.retrieve_metadata).
+        """
+        request = self._retrieve_metadata_request(collection_id, object_id)
+        return read_reply(await self._send(request), Metadata)
+
+    async def delete_object(self, collection_id: str, object_id: str) -> None:
+        """
+        Deletes an object (see Client.delete_object).
+        """
+        request = self._delete_object_request(collection_id, object_id, False)
+        check_reply(await self._send(request))
+
+    async def destroy_object(self, collection_id: str, object_id: str) -> None:
+        """
+        Destroys an object (see Client.destroy_object).
+        """
+        request = self._delete_object_request(collection_id, object_id, True)
+        check_reply(await self._send(request))
 
     async def count_objects(self, collection_id: str) -> int:
         """

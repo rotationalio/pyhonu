@@ -11,6 +11,7 @@ from typing import Any
 from pathlib import Path
 from datetime import UTC, datetime, timezone, timedelta
 
+import httpx
 import pytest
 
 from honu.metadata import (
@@ -740,3 +741,124 @@ def test_metadata_to_json_unset():
         "created": "2026-12-17T00:17:47.851368Z",
         "modified": "2026-12-17T00:17:47.851368Z",
     }
+
+
+##########################################################################
+## Metadata from headers
+##########################################################################
+
+# The headers of a v0.8.0 replica's reply to a retrieve.
+HEADERS = {
+    "Content-Type": "application/json",
+    "ETag": '"1.2"',
+    "Honu-Created": "2026-12-17T00:17:47.837742876Z",
+    "Honu-Group": "01KCDH9B8XQ0A1N7V5JZQ2R3S5",
+    "Honu-Object-ID": OBJECT_ID,
+    "Honu-Owner": "01KCDH9B8XQ0A1N7V5JZQ2R3S4",
+    "Honu-Schema": "duck@1.2.3",
+    "Last-Modified": "Thu, 17 Dec 2026 00:17:47 GMT",
+}
+
+
+def test_metadata_from_headers():
+    metadata = Metadata.from_headers(httpx.Headers(HEADERS))
+    assert metadata == Metadata(
+        object_id=OBJECT_ID,
+        version=Version(Scalar(1, 2)),
+        schema=SchemaVersion("duck", 1, 2, 3),
+        mime="application/json",
+        owner="01KCDH9B8XQ0A1N7V5JZQ2R3S4",
+        group="01KCDH9B8XQ0A1N7V5JZQ2R3S5",
+        created=datetime(2026, 12, 17, 0, 17, 47, 837742, tzinfo=UTC),
+        modified=datetime(2026, 12, 17, 0, 17, 47, tzinfo=UTC),
+    )
+
+
+def test_metadata_from_headers_minimal():
+    """
+    An object without a schema, owner, or group has no headers for them; the
+    replica's reply has only these.
+    """
+    headers = httpx.Headers(
+        {
+            "content-type": "text/plain",
+            "etag": '"1.1"',
+            "honu-object-id": OBJECT_ID,
+        }
+    )
+    assert Metadata.from_headers(headers) == Metadata(
+        object_id=OBJECT_ID, version=Version(Scalar(1, 1)), mime="text/plain"
+    )
+
+
+def test_metadata_from_headers_zero_owner():
+    headers = {**HEADERS, "Honu-Owner": "0" * 26, "Honu-Group": ""}
+    metadata = Metadata.from_headers(headers)
+    assert metadata.owner is None
+    assert metadata.group is None
+
+
+@pytest.mark.parametrize(
+    "key,value,message",
+    [
+        pytest.param("ETag", "", "the ETag header is required", id="no-etag"),
+        pytest.param("ETag", "1.2", "an ETag must be a quoted", id="etag"),
+        pytest.param(
+            "Honu-Object-ID", "", "the Honu-Object-ID header is required", id="no-oid"
+        ),
+        pytest.param(
+            "Honu-Object-ID",
+            "mallard",
+            "the Honu-Object-ID header must be a ULID",
+            id="oid",
+        ),
+        pytest.param(
+            "Honu-Owner", "me", "the Honu-Owner header must be a ULID", id="owner"
+        ),
+        pytest.param("Honu-Schema", "duck", "name@major.minor.patch", id="schema"),
+        pytest.param(
+            "Honu-Created",
+            "yesterday",
+            "the Honu-Created header must be an RFC 3339 time",
+            id="created",
+        ),
+        pytest.param(
+            "Last-Modified",
+            "yesterday",
+            "the Last-Modified header must be an HTTP date",
+            id="modified",
+        ),
+    ],
+)
+def test_metadata_from_headers_invalid(key: str, value: str, message: str):
+    with pytest.raises(InvalidReply, match="could not decode the reply") as info:
+        Metadata.from_headers({**HEADERS, key: value})
+    assert message in str(info.value)
+
+
+def test_metadata_from_headers_naive_date():
+    """
+    An HTTP date with -0000 as its zone has no zone, and is read as UTC.
+    """
+    headers = {**HEADERS, "Last-Modified": "Thu, 17 Dec 2026 00:17:47 -0000"}
+    modified = Metadata.from_headers(headers).modified
+    assert modified == datetime(2026, 12, 17, 0, 17, 47, tzinfo=UTC)
+
+
+def test_metadata_from_tombstone_headers():
+    """
+    The headers of a 410 reply describe the tombstone of a deleted object; their
+    Content-Type is that of the error reply, not a MIME type.
+    """
+    headers = {
+        **HEADERS,
+        "Content-Type": "application/json; charset=utf-8",
+        "ETag": '"1.3"',
+    }
+    del headers["Honu-Schema"]
+    tombstone = Metadata.from_headers(headers, tombstone=True)
+    assert tombstone.version == Version(Scalar(1, 3), tombstone=True)
+    assert tombstone.mime == ""
+    assert tombstone.object_id == OBJECT_ID
+    assert tombstone.is_tombstone
+    assert not tombstone.is_destroyed

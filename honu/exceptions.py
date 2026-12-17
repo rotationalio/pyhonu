@@ -14,11 +14,15 @@ version mismatch (412), and service unavailable (503) apart. The messages and th
 import json
 
 from http import HTTPStatus
+from typing import TYPE_CHECKING
 from dataclasses import dataclass
 from collections.abc import Iterable
 
 import httpx
 import msgpack
+
+if TYPE_CHECKING:
+    from .metadata import Metadata
 
 __all__ = [
     "AlreadyExists",
@@ -392,9 +396,24 @@ class Deleted(NotFound):
     The resource existed but has been deleted (410). ``except NotFound`` also catches
     this error; catch Deleted first to tell a deleted resource from one that was
     never stored.
+
+    When an object is retrieved, the replica's reply describes its tombstone, the
+    version that deleted it, which is the ``tombstone`` of the error::
+
+        try:
+            client.retrieve_object("ducks", object_id)
+        except honu.Deleted as err:
+            if err.tombstone is not None:
+                print("deleted at", err.tombstone.modified)
+
+    The tombstone is None when the reply does not describe one, as for an update.
     """
 
     status_code = 410
+
+    # The metadata of the tombstone, from the headers of the reply (see
+    # Metadata.from_headers), set by honu.request.check_reply.
+    tombstone: "Metadata | None" = None
 
 
 class AlreadyExists(APIError):

@@ -610,3 +610,7 @@ def test_error_from_reply_details_without_message(content_type: str):
 )
 def test_reply_format(content_type: str | None, expected: str | None):
     assert reply_format(content_type) == expected
+
+
+def test_deleted_tombstone_default():
+    assert Deleted().tombstone is None

@@ -9,6 +9,7 @@ import json
 
 from typing import Any
 from pathlib import Path
+from datetime import UTC, datetime
 from collections.abc import Callable
 
 import httpx
@@ -25,9 +26,11 @@ from honu.exceptions import (
     APIError,
     NotFound,
     NoDatabase,
+    InvalidReply,
     AlreadyExists,
     InvalidRequest,
     VersionMismatch,
+    ServiceUnavailable,
 )
 
 OBJECTS = Path(__file__).parent / "testdata" / "objects"
@@ -46,7 +49,21 @@ OBJECT_HEADERS = (
     "Honu-Owner",
     "Honu-Group",
     "If-Match",
+    "Honu-Destroy",
 )
+
+# The headers of a v0.8.0 replica's reply to a retrieve, and its document.
+RETRIEVED = b'{"name":"Mallard","sound":"quack"}'
+RETRIEVE_HEADERS = {
+    "Content-Type": "application/json",
+    "ETag": '"1.2"',
+    "Honu-Created": "2026-12-17T00:17:47.837742876Z",
+    "Honu-Group": GROUP,
+    "Honu-Object-ID": OBJECT_ID,
+    "Honu-Owner": OWNER,
+    "Honu-Schema": "duck@1.2.3",
+    "Last-Modified": "Thu, 17 Dec 2026 00:17:47 GMT",
+}
 
 
 def load(name: str) -> Any:  # noqa: ANN401 (any JSON value)
@@ -59,6 +76,14 @@ def reply(status: int = 200, name: str = "created.json") -> httpx.Response:
 
 def count_reply(count: int = 2) -> httpx.Response:
     return httpx.Response(200, json={"count": count})
+
+
+def retrieve_reply() -> httpx.Response:
+    return httpx.Response(200, headers=RETRIEVE_HEADERS, content=RETRIEVED)
+
+
+def empty_reply(status: int) -> Callable[[], httpx.Response]:
+    return lambda: httpx.Response(status)
 
 
 def mock_client(handler: Replies, dsn: str = DSN) -> Client:
@@ -263,6 +288,66 @@ OPERATIONS = [
         {},
         id="count",
     ),
+    pytest.param(
+        "object_exists",
+        ("ducks", OBJECT_ID.lower()),
+        {},
+        empty_reply(200),
+        "HEAD",
+        OBJECT_PATH,
+        b"",
+        None,
+        {},
+        id="exists",
+    ),
+    pytest.param(
+        "retrieve_object",
+        ("café", OBJECT_ID),
+        {},
+        retrieve_reply,
+        "GET",
+        f"/v1/db/reef/clct/caf%C3%A9/obj/{OBJECT_ID}",
+        b"",
+        None,
+        {},
+        id="retrieve",
+    ),
+    pytest.param(
+        "retrieve_metadata",
+        ("ducks", OBJECT_ID),
+        {},
+        lambda: reply(200, "updated.json"),
+        "GET",
+        f"{OBJECT_PATH}/meta",
+        b"",
+        None,
+        {},
+        id="retrieve-metadata",
+    ),
+    pytest.param(
+        "delete_object",
+        ("ducks", OBJECT_ID),
+        {},
+        empty_reply(204),
+        "DELETE",
+        OBJECT_PATH,
+        b"",
+        None,
+        {},
+        id="delete",
+    ),
+    pytest.param(
+        "destroy_object",
+        ("ducks", OBJECT_ID),
+        {},
+        empty_reply(204),
+        "DELETE",
+        OBJECT_PATH,
+        b"",
+        None,
+        {"Honu-Destroy": "true"},
+        id="destroy",
+    ),
 ]
 
 
@@ -276,7 +361,11 @@ def check_request(
 ):
     assert request.method == method
     assert request.url.raw_path.decode() == path
-    assert request.headers["Accept"] == JSON
+    # A retrieve, the only GET of an object's path, accepts the document in any
+    # type, since the replica sends it as it was stored.
+    retrieve = method == "GET" and path.rsplit("/", 2)[-2] == "obj"
+    accept = "*/*" if retrieve else JSON
+    assert request.headers["Accept"] == accept
     assert request.content == content
     assert request.headers.get("Content-Type") == mime
     sent = {
@@ -352,6 +441,76 @@ async def test_async_create_and_update_object():
         updated = await client.update_object("ducks", OBJECT_ID, DOCUMENT, JSON)
         assert updated.version is not None
         assert updated.version.parent == Scalar(1, 1)
+
+
+def test_retrieve_object():
+    with mock_client(Replies([retrieve_reply()])) as client:
+        obj = client.retrieve_object("ducks", OBJECT_ID)
+    assert obj == Object(
+        metadata=Metadata(
+            object_id=OBJECT_ID,
+            version=Version(Scalar(1, 2)),
+            schema=SchemaVersion("duck", 1, 2, 3),
+            mime="application/json",
+            owner=OWNER,
+            group=GROUP,
+            created=datetime(2026, 12, 17, 0, 17, 47, 837742, tzinfo=UTC),
+            modified=datetime(2026, 12, 17, 0, 17, 47, tzinfo=UTC),
+        ),
+        data=RETRIEVED,
+    )
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_object():
+    async with mock_async_client(Replies([retrieve_reply()])) as client:
+        obj = await client.retrieve_object("ducks", OBJECT_ID)
+    assert obj.data == RETRIEVED
+    assert obj.metadata.object_id == OBJECT_ID
+
+
+def test_retrieve_object_invalid_headers():
+    """
+    A retrieve whose headers are not valid metadata raises InvalidReply.
+    """
+    headers = {**RETRIEVE_HEADERS, "ETag": "1.2"}
+    response = httpx.Response(200, headers=headers, content=RETRIEVED)
+    with mock_client(Replies([response])) as client, pytest.raises(InvalidReply):
+        client.retrieve_object("ducks", OBJECT_ID)
+
+
+def test_retrieve_metadata():
+    with mock_client(Replies([reply(200, "updated.json")])) as client:
+        metadata = client.retrieve_metadata("ducks", OBJECT_ID)
+    assert metadata == Metadata.from_json(load("updated.json"))
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_metadata():
+    async with mock_async_client(Replies([reply(200, "updated.json")])) as client:
+        metadata = await client.retrieve_metadata("ducks", OBJECT_ID)
+    assert metadata.collection_id == "5M22SJZQ5TS0P53BPPCJAJ2ER6"
+
+
+# The status of a reply to HEAD and the state of the object.
+STATES = [
+    pytest.param(200, ObjectState.LIVE, id="live"),
+    pytest.param(410, ObjectState.DELETED, id="deleted"),
+    pytest.param(404, ObjectState.NOT_FOUND, id="not-found"),
+]
+
+
+@pytest.mark.parametrize("status,state", STATES)
+def test_object_exists(status: int, state: ObjectState):
+    with mock_client(Replies([httpx.Response(status)])) as client:
+        assert client.object_exists("ducks", OBJECT_ID) is state
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status,state", STATES)
+async def test_async_object_exists(status: int, state: ObjectState):
+    async with mock_async_client(Replies([httpx.Response(status)])) as client:
+        assert await client.object_exists("ducks", OBJECT_ID) is state
 
 
 @pytest.mark.parametrize("count", [0, 2])
@@ -435,6 +594,70 @@ ERRORS = [
         error(404, NO_COLLECTION),
         NotFound,
         id="count-no-collection",
+    ),
+    pytest.param(
+        "object_exists",
+        ("ducks", OBJECT_ID),
+        {},
+        empty_reply(500),
+        APIError,
+        id="exists-server-error",
+    ),
+    pytest.param(
+        "object_exists",
+        ("ducks", OBJECT_ID),
+        {},
+        empty_reply(503),
+        ServiceUnavailable,
+        id="exists-unavailable",
+    ),
+    pytest.param(
+        "retrieve_object",
+        ("ducks", OBJECT_ID),
+        {},
+        error(404, "object not found"),
+        NotFound,
+        id="retrieve-not-found",
+    ),
+    pytest.param(
+        "retrieve_object",
+        ("ducks", OBJECT_ID),
+        {},
+        error(410, "object has been deleted"),
+        Deleted,
+        id="retrieve-deleted",
+    ),
+    pytest.param(
+        "retrieve_metadata",
+        ("ducks", OBJECT_ID),
+        {},
+        error(404, "object not found"),
+        NotFound,
+        id="metadata-not-found",
+    ),
+    pytest.param(
+        "retrieve_metadata",
+        ("ducks", OBJECT_ID),
+        {},
+        error(410, "object has been deleted"),
+        Deleted,
+        id="metadata-deleted",
+    ),
+    pytest.param(
+        "delete_object",
+        ("ducks", OBJECT_ID),
+        {},
+        error(404, "object not found"),
+        NotFound,
+        id="delete-not-found",
+    ),
+    pytest.param(
+        "destroy_object",
+        ("ducks", OBJECT_ID),
+        {},
+        error(404, "object not found"),
+        NotFound,
+        id="destroy-not-found",
     ),
 ]
 
@@ -531,6 +754,26 @@ INVALID_IDS = [
         "the object ID must be a ULID, not 'mallard'",
         id="create-not-ulid",
     ),
+    *(
+        pytest.param(
+            name,
+            ("ducks", object_id),
+            {},
+            message,
+            id=f"{name}-{case}",
+        )
+        for name in (
+            "object_exists",
+            "retrieve_object",
+            "retrieve_metadata",
+            "delete_object",
+            "destroy_object",
+        )
+        for object_id, message, case in (
+            ("", "the object needs an ID", "empty"),
+            ("mallard", "must be a ULID", "not-ulid"),
+        )
+    ),
 ]
 
 
@@ -562,6 +805,11 @@ METHODS = [
     pytest.param("create_object", (DOCUMENT, JSON), id="create"),
     pytest.param("update_object", (OBJECT_ID, DOCUMENT, JSON), id="update"),
     pytest.param("count_objects", (), id="count"),
+    pytest.param("object_exists", (OBJECT_ID,), id="exists"),
+    pytest.param("retrieve_object", (OBJECT_ID,), id="retrieve"),
+    pytest.param("retrieve_metadata", (OBJECT_ID,), id="retrieve-metadata"),
+    pytest.param("delete_object", (OBJECT_ID,), id="delete"),
+    pytest.param("destroy_object", (OBJECT_ID,), id="destroy"),
 ]
 
 
@@ -606,3 +854,40 @@ async def test_async_empty_collection_id(name: str, args: tuple[Any, ...]):
         with pytest.raises(InvalidRequest, match="needs an ID or a name"):
             await getattr(client, name)("", *args)
     assert handler.requests == []
+
+
+def test_retrieve_deleted_object_tombstone():
+    """
+    Retrieving a deleted object raises Deleted with the tombstone from the headers.
+    """
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "ETag": '"1.3"',
+        "Honu-Created": "2026-12-17T00:17:47.837742876Z",
+        "Honu-Group": GROUP,
+        "Honu-Object-ID": OBJECT_ID,
+        "Honu-Owner": OWNER,
+        "Last-Modified": "Thu, 17 Dec 2026 00:17:52 GMT",
+    }
+    body = {"success": False, "error": "object has been deleted"}
+    response = httpx.Response(410, headers=headers, json=body)
+    with mock_client(Replies([response])) as client, pytest.raises(Deleted) as info:
+        client.retrieve_object("ducks", OBJECT_ID)
+    assert info.value.tombstone == Metadata(
+        object_id=OBJECT_ID,
+        version=Version(Scalar(1, 3), tombstone=True),
+        owner=OWNER,
+        group=GROUP,
+        created=datetime(2026, 12, 17, 0, 17, 47, 837742, tzinfo=UTC),
+        modified=datetime(2026, 12, 17, 0, 17, 52, tzinfo=UTC),
+    )
+
+
+def test_update_deleted_object_no_tombstone():
+    """
+    A replica's 410 reply to an update has no tombstone headers.
+    """
+    response = error(410, "object has been deleted")()
+    with mock_client(Replies([response])) as client, pytest.raises(Deleted) as info:
+        client.update_object("ducks", OBJECT_ID, DOCUMENT)
+    assert info.value.tombstone is None
