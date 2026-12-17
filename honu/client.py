@@ -70,6 +70,7 @@ class BaseClient:
     """
 
     dsn: DSN
+    # The canonical name of the DSN's database, or "" if the DSN names none.
     database: str
     timeout: float | None
     ssl_context: ssl.SSLContext | None
@@ -291,7 +292,13 @@ class BaseClient:
 class Client(BaseClient):
     """
     A client of a Honu replica, created from a DSN such as
-    ``honu://localhost:3264?tlsmode=verify`` (see honu.dsn).
+    ``honu://localhost:3264/reef?tlsmode=verify`` (see honu.dsn).
+
+    The path of the DSN names the database whose collections the client uses, in any
+    case; the client sends its canonical form, so ``Reef`` is ``reef`` (see
+    honu.names). A client whose DSN names no database can manage databases, but its
+    collection methods raise NoDatabase without sending a request. Any client can
+    list, create, retrieve, and drop any database.
 
     The client speaks only HTTP/2: with TLS 1.3 for every tlsmode except disable, and
     in cleartext with prior knowledge for tlsmode=disable. prefer and require encrypt

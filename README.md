@@ -10,12 +10,12 @@ Connect to a Honu replica with the same DSN as the Go client:
 honu://[username[:password]@]host[:port][/db][?tlsmode=mode&timeout=duration]
 ```
 
-The port defaults to 3264. `tlsmode` is `disable`, `prefer` (the default), `require`, `verify`, or `mutual`, and `timeout` limits each request, such as `30s`; by default requests have no timeout.
+The path names the database whose collections the client uses, such as `reef` in `honu://localhost/reef`. The port defaults to 3264. `tlsmode` is `disable`, `prefer` (the default), `require`, `verify`, or `mutual`, and `timeout` limits each request, such as `30s`; by default requests have no timeout.
 
 ```python
 import honu
 
-with honu.Client("honu://localhost?tlsmode=disable") as client:
+with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
     # Wait up to 5 minutes for the replica to be ready, then check its status
     client.wait_for_ready()
     print(client.status())
@@ -24,17 +24,39 @@ with honu.Client("honu://localhost?tlsmode=disable") as client:
 `honu.AsyncClient` has the same methods for asyncio code:
 
 ```python
-async with honu.AsyncClient("honu://localhost?tlsmode=disable") as client:
+async with honu.AsyncClient("honu://localhost/reef?tlsmode=disable") as client:
     await client.wait_for_ready()
     print(await client.status())
 ```
 
-### Collections
+### Databases
 
-A collection holds objects, and is named by its unique name or by the ID the replica gives it. The client lists, creates, retrieves, updates, and drops collections:
+A replica holds databases, and each database holds its own collections. A new replica has no databases, so create one before you use collections. Any client can list, create, retrieve, and drop databases, whether or not its DSN names one:
 
 ```python
 with honu.Client("honu://localhost?tlsmode=disable") as client:
+    reef = client.create_database("reef")
+    print(reef.id, reef.version)
+
+    reef = client.retrieve_database("reef")
+
+    for database in client.list_databases():
+        print(database)
+
+    # Drop the database and all of its collections
+    client.drop_database("reef")
+```
+
+Database, collection, and index names are case-insensitive: the replica stores them in lowercase, so `Reef` and `reef` name the same database. A name may contain letters, digits, underscores, and dashes, and cannot start with a digit or a dash. `honu` is reserved for the replica's system database. The DSN's database must be a valid name, or the client raises `honu.InvalidDSN`.
+
+Creating a database that exists raises `honu.AlreadyExists`, and a database that does not exist raises `honu.NotFound`.
+
+### Collections
+
+A collection holds objects, and is named by its unique name or by the ID the replica gives it. The client lists, creates, retrieves, updates, and drops the collections of its DSN's database; a client whose DSN names no database raises `honu.NoDatabase` instead:
+
+```python
+with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
     ducks = client.create_collection("ducks")
     print(ducks.id, ducks.version)
 
@@ -116,7 +138,7 @@ uv build
 
 ### Run a local HonuDB
 
-`docker-compose.yaml` runs a HonuDB replica on `localhost:3264` for development. Its image is the HonuDB release that this version of pyhonu targets. The replica keeps its data in `tmp/honudb`, which git ignores; delete that folder to start over with an empty database.
+`docker-compose.yaml` runs a HonuDB replica on `localhost:3264` for development. Its image is the HonuDB release that this version of pyhonu targets. The replica keeps its databases in `tmp/honudb/data`, which git ignores; delete that folder to start over with no databases. A new replica has no databases, so create one (see [Databases](#databases)) before you use collections.
 
 ```bash
 # Start the replica in cleartext (connect with honu://localhost?tlsmode=disable)
@@ -148,11 +170,11 @@ HONU_TLS_CHAIN_PATH=/data/certs/honudb.pem docker compose up -d
 HONU_TLS_CHAIN_PATH=/data/certs/honudb.pem HONU_TLS_VERIFY_CLIENTS=true docker compose up -d
 ```
 
-Running `docker compose up -d` again without the variables switches the replica back to cleartext. Set `HONU_VERSION` to run another HonuDB release, such as `HONU_VERSION=v0.6.0`.
+Running `docker compose up -d` again without the variables switches the replica back to cleartext. Set `HONU_VERSION` to run another HonuDB release, such as `HONU_VERSION=v0.8.0`. Releases before v0.8.0 have no databases, so pyhonu cannot reach their collections.
 
 ### Run the integration tests
 
-The integration tests in `tests/integration` run both clients against real HonuDB replicas, one for each TLS mode. `uv run pytest` skips them unless `HONU_INTEGRATION=1` is set. The `integration` profile of docker compose starts the replicas, which keep their databases in memory and use the certificates of `scripts/devcerts.sh`:
+The integration tests in `tests/integration` run both clients against real HonuDB replicas, one for each TLS mode. `uv run pytest` skips them unless `HONU_INTEGRATION=1` is set. The `integration` profile of docker compose starts the replicas, which keep their data in memory and use the certificates of `scripts/devcerts.sh`. The tests create the `pyhonutest` database on each replica and use it:
 
 | Replica | Port | Connect with |
 | --- | --- | --- |
@@ -172,7 +194,7 @@ HONU_INTEGRATION=1 uv run pytest -m integration
 docker compose --profile integration down
 ```
 
-Set `HONU_TEST_HOST` to reach the replicas on another host, and `HONU_TEST_CERTS` to use certificates from another folder than `tmp/honudb/certs`. Restart the replicas (`docker compose --profile integration restart`) to empty their databases.
+Set `HONU_TEST_HOST` to reach the replicas on another host, and `HONU_TEST_CERTS` to use certificates from another folder than `tmp/honudb/certs`. Restart the replicas (`docker compose --profile integration restart`) to delete their databases.
 
 ### Release
 
