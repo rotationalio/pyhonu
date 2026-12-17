@@ -18,9 +18,11 @@ from mocks import Replies
 from honu.api import StreamStatus
 from honu.client import Client, AsyncClient, ObjectStream, AsyncObjectStream
 from honu.objects import Object
+from honu.request import DEFAULT_FORMAT
 from honu.streams import encode_object_stream
 from honu.metadata import Scalar, Version, Metadata
 from honu.exceptions import (
+    JSON,
     APIError,
     NotFound,
     NoDatabase,
@@ -98,12 +100,16 @@ def stream_reply(
     return httpx.Response(status, headers={"Content-Type": content_type}, stream=body)
 
 
-def mock_client(handler: Replies, dsn: str = DSN) -> Client:
-    return Client(dsn, transport=httpx.MockTransport(handler))
+def mock_client(
+    handler: Replies, dsn: str = DSN, format: str = DEFAULT_FORMAT
+) -> Client:
+    return Client(dsn, format=format, transport=httpx.MockTransport(handler))
 
 
-def mock_async_client(handler: Replies, dsn: str = DSN) -> AsyncClient:
-    return AsyncClient(dsn, transport=httpx.MockTransport(handler))
+def mock_async_client(
+    handler: Replies, dsn: str = DSN, format: str = DEFAULT_FORMAT
+) -> AsyncClient:
+    return AsyncClient(dsn, format=format, transport=httpx.MockTransport(handler))
 
 
 async def collect(objects: AsyncObjectStream) -> list[Object]:
@@ -167,6 +173,17 @@ def test_requests(
     with mock_client(handler) as client:
         assert list(getattr(client, name)(*args, **kwargs)) == OBJECTS
     check_request(handler.requests[0], path, params)
+
+
+def test_streams_accept_lani_with_json_format():
+    """
+    Streams are always lani, whatever format the client sends and accepts for its
+    other requests.
+    """
+    handler = Replies([stream_reply(Body([STREAM]))])
+    with mock_client(handler, format=JSON) as client:
+        assert list(client.list_objects("ducks")) == OBJECTS
+    assert handler.requests[0].headers["Accept"] == LANI
 
 
 @pytest.mark.anyio
