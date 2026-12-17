@@ -38,7 +38,11 @@ objects.
 - Prefer abstract types for parameters (`Iterable`, `Mapping` from
   `collections.abc`) and concrete types for return values.
 - Define exceptions in `honu/exceptions.py`, all subclassing a base `HonuError`, and
-  raise them rather than built-in exceptions.
+  raise them rather than built-in exceptions. A subpackage that must not import the
+  rest of `honu`, such as `honu/lani`, defines its own in its `exceptions.py`, which
+  imports only `HonuError`; export them from `honu` with the others. Because that
+  module imports `honu/exceptions.py`, `honu/exceptions.py` must import such a
+  subpackage inside the function that uses it, not at the top of the module.
 - An exception may also subclass a built-in exception where that helps callers, for
   example `class NotFound(APIError, LookupError)`. Avoid KeyError as a base: it
   quotes the message when the exception is printed.
