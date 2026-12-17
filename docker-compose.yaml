@@ -2,8 +2,9 @@
 # See "Run a local HonuDB" in README.md.
 #
 # The image version is the HonuDB release that this version of pyhonu targets; set
-# HONU_VERSION to run another. The replica stores its data in tmp/honudb (ignored by
-# git), which scripts/devcerts.sh also writes its certificates to.
+# HONU_VERSION to run another. The replica stores its databases in tmp/honudb/data
+# (ignored by git), next to tmp/honudb/certs, where scripts/devcerts.sh writes its
+# certificates. A new replica has no databases until one is created.
 #
 # The replica serves cleartext HTTP/2 by default. To serve TLS, set HONU_TLS_CHAIN_PATH
 # to the certificate chain that scripts/devcerts.sh generates, and set
@@ -12,13 +13,14 @@
 # The integration profile adds three replicas for the integration tests, one for
 # each TLS mode, on ports 3265 (cleartext), 3266 (TLS), and 3267 (mutual TLS). They
 # keep their databases in memory, so each starts empty, and read the certificates
-# from tmp/honudb/certs. See "Run the integration tests" in README.md:
+# from tmp/honudb/certs. The integration tests create their database, pyhonutest. See
+# "Run the integration tests" in README.md:
 #
 #   docker compose --profile integration up -d
 
 # The settings that the integration replicas share.
 x-integration: &integration
-  image: rotationalio/honu:${HONU_VERSION:-v0.7.0}
+  image: rotationalio/honu:${HONU_VERSION:-v0.8.0}
   profiles: [integration]
   tmpfs:
     - /var/lib/honu
@@ -30,11 +32,11 @@ x-integration-environment: &integration-environment
   HONU_REGION: localhost
   HONU_LOG_LEVEL: ${HONU_LOG_LEVEL:-info}
   HONU_CONSOLE_LOG: "true"
-  HONU_STORE_DATA_PATH: /var/lib/honu/honu.db
+  HONU_DATA_DIR: /var/lib/honu
 
 services:
   honudb:
-    image: rotationalio/honu:${HONU_VERSION:-v0.7.0}
+    image: rotationalio/honu:${HONU_VERSION:-v0.8.0}
     ports:
       - "127.0.0.1:3264:3264"
     environment:
@@ -43,7 +45,7 @@ services:
       HONU_MAINTENANCE: ${HONU_MAINTENANCE:-false}
       HONU_LOG_LEVEL: ${HONU_LOG_LEVEL:-info}
       HONU_CONSOLE_LOG: "true"
-      HONU_STORE_DATA_PATH: /data/honu.db
+      HONU_DATA_DIR: /data/data
       HONU_TLS_CHAIN_PATH: ${HONU_TLS_CHAIN_PATH:-}
       HONU_TLS_VERIFY_CLIENTS: ${HONU_TLS_VERIFY_CLIENTS:-false}
     volumes:

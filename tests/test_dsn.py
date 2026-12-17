@@ -11,7 +11,13 @@ import pytest
 import honu
 
 from honu.dsn import DSN, DEFAULT_PORT, TLSMode, parse_dsn, parse_duration
-from honu.exceptions import InvalidDSN, UnknownDriver, InvalidTimeout, InvalidTLSMode
+from honu.exceptions import (
+    InvalidDSN,
+    InvalidName,
+    UnknownDriver,
+    InvalidTimeout,
+    InvalidTLSMode,
+)
 
 
 @pytest.mark.parametrize(
@@ -223,16 +229,13 @@ def test_invalid_port_message():
             id="colon-in-pass",
         ),
         pytest.param(
-            "honu://localhost/my%20ducks",
+            "honu://localhost/caf%C3%A9",
             None,
             None,
             "localhost",
             3264,
-            "my ducks",
+            "café",
             id="escaped-database",
-        ),
-        pytest.param(
-            "honu://localhost/a/b", None, None, "localhost", 3264, "a/b", id="nested-db"
         ),
         pytest.param(
             "honu://DB.Example.COM",
@@ -272,6 +275,59 @@ def test_parse_dsn_parts(
     assert dsn.host == host
     assert dsn.port == port
     assert dsn.database == database
+
+
+@pytest.mark.parametrize(
+    "uri,database",
+    [
+        pytest.param("honu://localhost", "", id="none"),
+        pytest.param("honu://localhost/", "", id="slash"),
+        pytest.param("honu://localhost/reef", "reef", id="reef"),
+        pytest.param(
+            "honu://localhost:3264/REEF?tlsmode=disable", "REEF", id="case-kept"
+        ),
+        pytest.param("honu://localhost/Cafe%CC%81", "Cafe\u0301", id="escaped"),
+    ],
+)
+def test_dsn_database(uri: str, database: str):
+    """
+    The path of the DSN names its database, which is kept as it is written. The
+    cases are those of the Go client's TestDSNDatabase, where the client keeps the
+    canonical form instead (see honu.names).
+    """
+    assert parse_dsn(uri).database == database
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        pytest.param("honu://localhost/two%20words", id="space"),
+        pytest.param("honu://localhost/reef/ducks", id="nested"),
+        pytest.param("honu://localhost/-reef", id="dash-start"),
+        pytest.param("honu://localhost/1reef", id="digit-start"),
+        pytest.param("honu://localhost/%F0%9F%A6%86", id="emoji"),
+        pytest.param("honu://localhost//reef", id="double-slash"),
+    ],
+)
+def test_dsn_database_invalid(uri: str):
+    """
+    A path that is not a valid database name is an invalid DSN, caused by the
+    InvalidName error.
+    """
+    with pytest.raises(InvalidDSN) as excinfo:
+        parse_dsn(uri)
+    assert isinstance(excinfo.value.__cause__, InvalidName)
+
+
+def test_dsn_database_message():
+    with pytest.raises(InvalidDSN) as excinfo:
+        parse_dsn("honu://admin:secret@localhost/two%20words?tlsmode=disable")
+    assert str(excinfo.value) == (
+        "the dsn must be formatted as "
+        "honu://[username[:password]@]host[:port][/db][?tlsmode=mode]: "
+        'database "two words": identifier names cannot contain spaces or '
+        "punctuation: invalid character ' ' at position 3"
+    )
 
 
 def test_options():
@@ -332,8 +388,8 @@ def test_dsn_is_frozen():
             "honu://admin@localhost", "honu://admin@localhost:3264", id="user"
         ),
         pytest.param(
-            "honu://ad%40min:secret@[::1]/my%20db?b=2&a=1",
-            "honu://ad%40min:xxxxx@[::1]:3264/my%20db?a=1&b=2",
+            "honu://ad%40min:secret@[::1]/caf%C3%A9?b=2&a=1",
+            "honu://ad%40min:xxxxx@[::1]:3264/caf%C3%A9?a=1&b=2",
             id="escaped",
         ),
     ],

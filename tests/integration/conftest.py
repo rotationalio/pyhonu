@@ -10,11 +10,16 @@ Start the replicas and run the tests with::
 
 HONU_TEST_HOST and HONU_TEST_CERTS change the replicas' host (localhost) and the
 folder of the certificates that scripts/devcerts.sh wrote (tmp/honudb/certs).
+
+A new replica has no databases, so the clients' DSNs name the test database,
+pyhonutest, which is created on each replica once per test session, as pkg/honutest
+does in Go.
 """
 
 import os
 
 from pathlib import Path
+from contextlib import suppress
 from dataclasses import dataclass
 from collections.abc import Iterator, AsyncIterator
 
@@ -23,6 +28,7 @@ import pytest
 from mocks import INTEGRATION_ENV, integration_enabled
 
 from honu.client import Client, AsyncClient
+from honu.exceptions import AlreadyExists
 
 ROOT = Path(__file__).parents[2]
 HOST = os.environ.get("HONU_TEST_HOST", "localhost")
@@ -30,6 +36,9 @@ CERTS = Path(os.environ.get("HONU_TEST_CERTS", ROOT / "tmp" / "honudb" / "certs"
 
 CA = str(CERTS / "ca.pem")
 CHAIN = str(CERTS / "client.pem")
+
+# The database that the clients of the tests use, which the database fixture creates.
+DATABASE = "pyhonutest"
 
 # How long a test waits for a replica to be ready, and the timeout of each request.
 READY_TIMEOUT = 30.0
@@ -50,34 +59,39 @@ class Replica:
     tls_ca_cert: str | None = None
     tls_chain: str | None = None
 
-    def dsn(self, tlsmode: str | None = None, **options: str) -> str:
+    def dsn(
+        self, tlsmode: str | None = None, database: str = DATABASE, **options: str
+    ) -> str:
         """
-        Returns the DSN of the replica, with the replica's TLS mode unless another
-        is given, and any other DSN options.
+        Returns the DSN of the replica for the database (the test database unless
+        another is given, and none if it is empty), with the replica's TLS mode unless
+        another is given, and any other DSN options.
         """
         query = "&".join(
             f"{key}={value}"
             for key, value in {"tlsmode": tlsmode or self.tlsmode, **options}.items()
         )
-        return f"honu://{HOST}:{self.port}?{query}"
+        return f"honu://{HOST}:{self.port}/{database}?{query}"
 
-    def client(self) -> Client:
+    def client(self, database: str = DATABASE) -> Client:
         """
-        Returns a blocking client of the replica in its TLS mode.
+        Returns a blocking client of the replica in its TLS mode, for the database
+        (the test database unless another is given, and none if it is empty).
         """
         return Client(
-            self.dsn(),
+            self.dsn(database=database),
             timeout=TIMEOUT,
             tls_ca_cert=self.tls_ca_cert,
             tls_chain=self.tls_chain,
         )
 
-    def async_client(self) -> AsyncClient:
+    def async_client(self, database: str = DATABASE) -> AsyncClient:
         """
-        Returns an asyncio client of the replica in its TLS mode.
+        Returns an asyncio client of the replica in its TLS mode, for the database
+        (see client).
         """
         return AsyncClient(
-            self.dsn(),
+            self.dsn(database=database),
             timeout=TIMEOUT,
             tls_ca_cert=self.tls_ca_cert,
             tls_chain=self.tls_chain,
@@ -114,6 +128,17 @@ def replicas_ready() -> None:
             client.wait_for_ready(READY_TIMEOUT)
 
 
+@pytest.fixture(scope="session")
+def database(replicas_ready: None) -> None:
+    """
+    Creates the test database on every test replica, once per test session. The
+    replicas keep it until they restart, so a database that exists is kept.
+    """
+    for replica in REPLICAS:
+        with replica.client() as client, suppress(AlreadyExists):
+            client.create_database(DATABASE)
+
+
 @pytest.fixture(params=REPLICAS, ids=[replica.name for replica in REPLICAS])
 def replica(request: pytest.FixtureRequest) -> Replica:
     """
@@ -123,9 +148,10 @@ def replica(request: pytest.FixtureRequest) -> Replica:
 
 
 @pytest.fixture
-def client(replica: Replica) -> Iterator[Client]:
+def client(replica: Replica, database: None) -> Iterator[Client]:
     """
-    A blocking client of each test replica, once the replica is ready.
+    A blocking client of the test database on each test replica, once the replica is
+    ready.
     """
     with replica.client() as client:
         client.wait_for_ready(READY_TIMEOUT)
@@ -133,9 +159,10 @@ def client(replica: Replica) -> Iterator[Client]:
 
 
 @pytest.fixture
-async def async_client(replica: Replica) -> AsyncIterator[AsyncClient]:
+async def async_client(replica: Replica, database: None) -> AsyncIterator[AsyncClient]:
     """
-    An asyncio client of each test replica, once the replica is ready.
+    An asyncio client of the test database on each test replica, once the replica is
+    ready.
     """
     async with replica.async_client() as client:
         await client.wait_for_ready(READY_TIMEOUT)

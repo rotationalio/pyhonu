@@ -2,8 +2,8 @@
 Exceptions raised by the honu client.
 
 Every exception subclasses HonuError, so ``except honu.HonuError`` catches anything the
-client raises. Configuration errors (a bad DSN or TLS settings) also subclass
-ValueError, and the not found errors also subclass LookupError.
+client raises. Configuration errors (a bad DSN or TLS settings) and invalid names also
+subclass ValueError, and the not found errors also subclass LookupError.
 
 A reply from the server that is not 2xx raises an APIError, or the subclass for its
 status code, so callers can tell not found (404), deleted (410), already exists (409),
@@ -28,16 +28,21 @@ __all__ = [
     "ClientClosed",
     "ConfigurationError",
     "Deleted",
+    "EmptyName",
     "ErrorDetail",
     "HonuError",
     "InvalidCertificate",
     "InvalidDSN",
+    "InvalidName",
     "InvalidReply",
     "InvalidRequest",
     "InvalidTimeout",
     "InvalidTLSMode",
     "MutualTLSCertificate",
+    "NameCharacter",
+    "NameDigitStart",
     "NoCACertificates",
+    "NoDatabase",
     "NotFound",
     "NotReady",
     "RequestFailed",
@@ -180,6 +185,48 @@ class TLSOptionsConflict(ConfigurationError):
 
 
 ##########################################################################
+## Name Errors
+##########################################################################
+
+
+class InvalidName(HonuError, ValueError):
+    """
+    A database, collection, or index name is not valid (see honu.names). The
+    subclasses name the rule that the name breaks, with the Go messages of
+    pkg/metadata/names.go.
+    """
+
+    default_message = (
+        "identifier names must be alphanumeric or contain underscores and dashes"
+    )
+
+
+class EmptyName(InvalidName):
+    """
+    The name is empty.
+    """
+
+    default_message = "identifier names cannot be empty"
+
+
+class NameCharacter(InvalidName):
+    """
+    The name has a character other than a letter, a digit, an underscore, or a dash.
+    The message names the character and its position.
+    """
+
+    default_message = "identifier names cannot contain spaces or punctuation"
+
+
+class NameDigitStart(InvalidName):
+    """
+    The name starts with a digit or a dash.
+    """
+
+    default_message = "identifier names cannot start with a digit"
+
+
+##########################################################################
 ## Connection Errors
 ##########################################################################
 
@@ -228,6 +275,17 @@ class ClientClosed(HonuError, RuntimeError):
     """
 
     default_message = "the client is closed"
+
+
+class NoDatabase(HonuError, RuntimeError):
+    """
+    A collection was accessed with a client whose DSN names no database. The client
+    can still manage databases.
+    """
+
+    default_message = (
+        "the dsn must name a database to access its collections, objects, and indexes"
+    )
 
 
 class InvalidRequest(HonuError, ValueError):

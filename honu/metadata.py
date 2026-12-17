@@ -1,6 +1,6 @@
 """
 The metadata types of a Honu replica, as defined in pkg/metadata of rotationalio/honu:
-collections and the types they are made of.
+databases, collections, and the types they are made of.
 
 Each type decodes itself from the JSON of a reply with ``from_json`` and encodes itself
 for a request with ``to_json``. The types are frozen dataclasses; use
@@ -37,6 +37,7 @@ __all__ = [
     "Collection",
     "Compression",
     "CompressionAlgorithm",
+    "Database",
     "Encryption",
     "EncryptionAlgorithm",
     "Field",
@@ -499,6 +500,82 @@ class Collection:
             compression=self.compression.to_json() if self.compression else None,
             flags=self.flags,
             indexes=[index.to_json() for index in self.indexes],
+            created=encode_time(self.created),
+            modified=encode_time(self.modified),
+        )
+
+
+##########################################################################
+## Databases
+##########################################################################
+
+
+@dataclass(frozen=True)
+class Database:
+    """
+    The metadata of a database: a named set of collections that a replica stores and
+    manages apart from its other databases. A new database needs only a name, which
+    follows the rules of collection names; the replica assigns its ID and version::
+
+        honu.Database("reef")
+
+    Names are case-insensitive, and the replica stores a name in its canonical form,
+    so a database created as ``Reef`` is named ``reef``. The name ``honu`` is
+    reserved for the system database.
+
+    The encryption and compression are the defaults of the database's new collections
+    that do not set their own.
+    """
+
+    name: str = ""
+    id: str | None = None
+    version: Version | None = None
+    owner: str | None = None
+    group: str | None = None
+    permissions: int = 0
+    acl: tuple[AccessControl, ...] = ()
+    write_regions: tuple[str, ...] = ()
+    encryption: Encryption | None = None
+    compression: Compression | None = None
+    flags: int = 0
+    created: datetime | None = None
+    modified: datetime | None = None
+
+    def __str__(self) -> str:
+        return self.name or self.id or ""
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        reader = Reader(data, "database")
+        return cls(
+            name=reader.string("name"),
+            id=reader.ulid("id"),
+            version=reader.object("version", Version.from_json),
+            owner=reader.ulid("owner"),
+            group=reader.ulid("group"),
+            permissions=reader.integer("permissions"),
+            acl=reader.objects("acl", AccessControl.from_json),
+            write_regions=reader.strings("write_regions"),
+            encryption=reader.object("encryption", Encryption.from_json),
+            compression=reader.object("compression", Compression.from_json),
+            flags=reader.integer("flags"),
+            created=reader.time("created"),
+            modified=reader.time("modified"),
+        )
+
+    def to_json(self) -> JSONObject:
+        return compact(
+            id=self.id,
+            name=self.name,
+            version=self.version.to_json() if self.version else None,
+            owner=self.owner,
+            group=self.group,
+            permissions=self.permissions,
+            acl=[acl.to_json() for acl in self.acl],
+            write_regions=list(self.write_regions),
+            encryption=self.encryption.to_json() if self.encryption else None,
+            compression=self.compression.to_json() if self.compression else None,
+            flags=self.flags,
             created=encode_time(self.created),
             modified=encode_time(self.modified),
         )

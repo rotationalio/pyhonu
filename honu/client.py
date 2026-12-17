@@ -20,9 +20,10 @@ from collections.abc import Iterator
 import httpx
 
 from .api import StatusReply
-from .dsn import DSN, TLSMode, parse_dsn
+from .dsn import DSN, TLSMode, parse_dsn, check_database
 from .tls import configure_tls
 from .certs import PathLike, CertFiles
+from .names import canonical_name
 from .request import (
     STATUS_PATH,
     WAIT_FOR_READY_TIMEOUT,
@@ -34,11 +35,12 @@ from .request import (
     decode_status,
     request_timeout,
 )
-from .metadata import Collection
+from .metadata import Database, Collection
 from .transport import PreferTransport, AsyncPreferTransport
 from .exceptions import (
     APIError,
     NotReady,
+    NoDatabase,
     ClientClosed,
     RequestFailed,
     InvalidRequest,
@@ -49,7 +51,7 @@ __all__ = ["AsyncClient", "Client"]
 
 logger = logging.getLogger("honu")
 
-COLLECTIONS_PATH = "/v1/collections"
+DATABASES_PATH = "/v1/db"
 
 TRANSPORT_CONFLICT = (
     "transport cannot be combined with ssl_context, the tls_chain, tls_cert, tls_key, "
@@ -68,6 +70,8 @@ class BaseClient:
     """
 
     dsn: DSN
+    # The canonical name of the DSN's database, or "" if the DSN names none.
+    database: str
     timeout: float | None
     ssl_context: ssl.SSLContext | None
 
@@ -83,7 +87,12 @@ class BaseClient:
         ssl_context: ssl.SSLContext | None = None,
         custom_transport: bool = False,
     ) -> None:
-        self.dsn = parse_dsn(dsn) if isinstance(dsn, str) else dsn
+        if isinstance(dsn, str):
+            self.dsn = parse_dsn(dsn)
+        else:
+            check_database(dsn.database)
+            self.dsn = dsn
+        self.database = canonical_name(self.dsn.database)
         self.timeout = request_timeout(self.dsn, timeout)
 
         arguments = CertFiles.from_arguments(
@@ -141,11 +150,45 @@ class BaseClient:
         request.extensions["timeout"] = httpx.Timeout(timeout).as_dict()
         return request
 
+    def _list_databases_request(self) -> httpx.Request:
+        """
+        Returns a request for the metadata of every database.
+        """
+        return build_request(self.endpoint, "GET", DATABASES_PATH, reply=Database)
+
+    def _create_database_request(self, database: Database | str) -> httpx.Request:
+        """
+        Returns a request that creates a database, given as its metadata or name.
+        """
+        if isinstance(database, str):
+            database = Database(name=database)
+        return build_request(
+            self.endpoint,
+            "POST",
+            DATABASES_PATH,
+            data=database.to_json(),
+            reply=Database,
+        )
+
+    def _retrieve_database_request(self, name: str) -> httpx.Request:
+        """
+        Returns a request for the metadata of the database with the name.
+        """
+        path = database_path(name)
+        return build_request(self.endpoint, "GET", path, reply=Database)
+
+    def _drop_database_request(self, name: str) -> httpx.Request:
+        """
+        Returns a request that drops the database with the name.
+        """
+        return build_request(self.endpoint, "DELETE", database_path(name))
+
     def _list_collections_request(self) -> httpx.Request:
         """
         Returns a request for the metadata of every collection.
         """
-        return build_request(self.endpoint, "GET", COLLECTIONS_PATH, reply=Collection)
+        path = self._collections_path()
+        return build_request(self.endpoint, "GET", path, reply=Collection)
 
     def _create_collection_request(self, collection: Collection | str) -> httpx.Request:
         """
@@ -156,7 +199,7 @@ class BaseClient:
         return build_request(
             self.endpoint,
             "POST",
-            COLLECTIONS_PATH,
+            self._collections_path(),
             data=collection.to_json(),
             reply=Collection,
         )
@@ -165,7 +208,7 @@ class BaseClient:
         """
         Returns a request for the metadata of the collection with the ID or name.
         """
-        path = collection_path(collection_id)
+        path = self._collection_path(collection_id)
         return build_request(self.endpoint, "GET", path, reply=Collection)
 
     def _update_collection_request(self, collection: Collection) -> httpx.Request:
@@ -182,7 +225,7 @@ class BaseClient:
         return build_request(
             self.endpoint,
             "PUT",
-            collection_path(identifier),
+            self._collection_path(identifier),
             data=collection.to_json(),
             reply=Collection,
         )
@@ -194,9 +237,32 @@ class BaseClient:
         return build_request(
             self.endpoint,
             "DELETE",
-            collection_path(collection_id),
+            self._collection_path(collection_id),
             params={"operation": "drop"},
         )
+
+    def _collections_path(self) -> str:
+        """
+        Returns the path of the collections of the client's database, such as
+        /v1/db/reef/clct. Raises NoDatabase if the DSN of the client names no
+        database.
+        """
+        if not self.database:
+            raise NoDatabase()
+        return f"{database_path(self.database)}/clct"
+
+    def _collection_path(self, collection_id: str) -> str:
+        """
+        Returns the path of the collection with the ID or name in the client's
+        database, escaped, since a name may have characters such as é that must be
+        escaped in a path. Raises NoDatabase if the DSN of the client names no
+        database, and InvalidRequest if the ID or name is empty.
+        """
+        path = self._collections_path()
+        if not collection_id:
+            message = "the collection needs an ID or a name"
+            raise InvalidRequest(f"{InvalidRequest.default_message}: {message}")
+        return f"{path}/{quote(collection_id, safe='')}"
 
     def _retry_delay(
         self, error: Exception, delays: Iterator[float], deadline: float
@@ -226,7 +292,13 @@ class BaseClient:
 class Client(BaseClient):
     """
     A client of a Honu replica, created from a DSN such as
-    ``honu://localhost:3264?tlsmode=verify`` (see honu.dsn).
+    ``honu://localhost:3264/reef?tlsmode=verify`` (see honu.dsn).
+
+    The path of the DSN names the database whose collections the client uses, in any
+    case; the client sends its canonical form, so ``Reef`` is ``reef`` (see
+    honu.names). A client whose DSN names no database can manage databases, but its
+    collection methods raise NoDatabase without sending a request. Any client can
+    list, create, retrieve, and drop any database.
 
     The client speaks only HTTP/2: with TLS 1.3 for every tlsmode except disable, and
     in cleartext with prior knowledge for tlsmode=disable. prefer and require encrypt
@@ -318,6 +390,45 @@ class Client(BaseClient):
                 return
             except (RequestFailed, APIError) as err:
                 sleep(self._retry_delay(err, delays, deadline))
+
+    def list_databases(self) -> list[Database]:
+        """
+        Returns the metadata of every database on the replica, except the system
+        database. Any client can manage databases, whether or not its DSN names one.
+        """
+        return read_list(self._send(self._list_databases_request()), Database)
+
+    def create_database(self, database: Database | str) -> Database:
+        """
+        Creates a database with no collections, given as its metadata or just its
+        name, and returns its metadata as the replica stored it, with its canonical
+        name, ID, and first version::
+
+            reef = client.create_database("Reef")
+            assert reef.name == "reef"
+
+        Raises AlreadyExists if a database has the name in any case, and APIError
+        (400) if the name is not valid or is honu, the name of the system database.
+        """
+        request = self._create_database_request(database)
+        return read_reply(self._send(request), Database)
+
+    def retrieve_database(self, name: str) -> Database:
+        """
+        Returns the metadata of the database with the name, in any case. Raises
+        NotFound if there is no such database, or if the name is honu, and
+        InvalidRequest without sending a request if the name is empty.
+        """
+        request = self._retrieve_database_request(name)
+        return read_reply(self._send(request), Database)
+
+    def drop_database(self, name: str) -> None:
+        """
+        Drops the database with the name, in any case, and all of its collections.
+        Raises NotFound if there is no such database, or if the name is honu, and
+        InvalidRequest without sending a request if the name is empty.
+        """
+        check_reply(self._send(self._drop_database_request(name)))
 
     def list_collections(self) -> list[Collection]:
         """
@@ -473,6 +584,33 @@ class AsyncClient(BaseClient):
             except (RequestFailed, APIError) as err:
                 await async_sleep(self._retry_delay(err, delays, deadline))
 
+    async def list_databases(self) -> list[Database]:
+        """
+        Returns the metadata of every database (see Client.list_databases).
+        """
+        request = self._list_databases_request()
+        return read_list(await self._send(request), Database)
+
+    async def create_database(self, database: Database | str) -> Database:
+        """
+        Creates a database (see Client.create_database).
+        """
+        request = self._create_database_request(database)
+        return read_reply(await self._send(request), Database)
+
+    async def retrieve_database(self, name: str) -> Database:
+        """
+        Returns the metadata of a database (see Client.retrieve_database).
+        """
+        request = self._retrieve_database_request(name)
+        return read_reply(await self._send(request), Database)
+
+    async def drop_database(self, name: str) -> None:
+        """
+        Drops a database and its collections (see Client.drop_database).
+        """
+        check_reply(await self._send(self._drop_database_request(name)))
+
     async def list_collections(self) -> list[Collection]:
         """
         Returns the metadata of every collection (see Client.list_collections).
@@ -552,9 +690,17 @@ class AsyncClient(BaseClient):
         await self.close()
 
 
-def collection_path(collection_id: str) -> str:
+def database_path(name: str) -> str:
     """
-    Returns the path of the collection with the ID or name, escaped, since a name may
-    have characters such as é that must be escaped in a path.
+    Returns the path of the database with the name, escaped, since a name may have
+    characters such as é that must be escaped in a path. Every character that is not
+    unreserved in a URL is escaped, including / and %.
+
+    Raises InvalidRequest if the name is empty, since /v1/db/ does not name a
+    database.
     """
-    return f"{COLLECTIONS_PATH}/{quote(collection_id, safe='')}"
+    if not name:
+        raise InvalidRequest(
+            f"{InvalidRequest.default_message}: the database needs a name"
+        )
+    return f"{DATABASES_PATH}/{quote(name, safe='')}"

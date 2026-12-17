@@ -17,18 +17,22 @@ from honu.exceptions import (
     APIError,
     NotFound,
     NotReady,
+    EmptyName,
     HonuError,
     InvalidDSN,
     ErrorDetail,
+    InvalidName,
     TLSDisabled,
     ClientClosed,
     InvalidReply,
     AlreadyExists,
+    NameCharacter,
     RequestFailed,
     UnknownDriver,
     InvalidRequest,
     InvalidTimeout,
     InvalidTLSMode,
+    NameDigitStart,
     RequestTimeout,
     VersionMismatch,
     NoCACertificates,
@@ -139,6 +143,41 @@ def test_configuration_errors(cls: type[ConfigurationError], message: str):
 
     with pytest.raises(ValueError, match="custom message"):
         raise cls("custom message")
+
+
+@pytest.mark.parametrize(
+    "cls,message",
+    [
+        pytest.param(
+            InvalidName,
+            "identifier names must be alphanumeric or contain underscores and dashes",
+            id="invalid-name",
+        ),
+        pytest.param(EmptyName, "identifier names cannot be empty", id="empty-name"),
+        pytest.param(
+            NameCharacter,
+            "identifier names cannot contain spaces or punctuation",
+            id="name-character",
+        ),
+        pytest.param(
+            NameDigitStart,
+            "identifier names cannot start with a digit",
+            id="name-digit-start",
+        ),
+    ],
+)
+def test_name_errors(cls: type[InvalidName], message: str):
+    """
+    Name errors have the Go messages and can be caught as InvalidName, ValueError,
+    or HonuError, but are not configuration errors: a name is also checked outside
+    the DSN.
+    """
+    err = cls()
+    assert isinstance(err, InvalidName)
+    assert isinstance(err, ValueError)
+    assert isinstance(err, HonuError)
+    assert not isinstance(err, ConfigurationError)
+    assert str(err) == err.message == message
 
 
 @pytest.mark.parametrize(

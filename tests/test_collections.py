@@ -12,13 +12,18 @@ from collections.abc import Callable
 import httpx
 import pytest
 
-from mocks import DSN, Replies
+from mocks import DSN as NO_DATABASE_DSN
+from mocks import Replies
 
+from honu.dsn import DSN as DSNType
+from honu.dsn import TLSMode, parse_dsn
 from honu.client import Client, AsyncClient
 from honu.metadata import Scalar, Collection
 from honu.exceptions import (
     APIError,
     NotFound,
+    InvalidDSN,
+    NoDatabase,
     InvalidReply,
     AlreadyExists,
     InvalidRequest,
@@ -26,6 +31,7 @@ from honu.exceptions import (
 
 COLLECTIONS = Path(__file__).parent / "testdata" / "collections"
 ENDPOINT = "http://localhost:3264"
+DSN = "honu://localhost/reef?tlsmode=disable"
 DUCKS_ID = "5M22SJZQ5TS0P53BPPCJAJ2ER6"
 
 
@@ -39,23 +45,24 @@ def reply(status: int = 200, name: str | None = "full.json") -> httpx.Response:
     return httpx.Response(status, json=load(name))
 
 
-def mock_client(handler: Replies) -> Client:
-    return Client(DSN, transport=httpx.MockTransport(handler))
+def mock_client(handler: Replies, dsn: str = DSN) -> Client:
+    return Client(dsn, transport=httpx.MockTransport(handler))
 
 
-def mock_async_client(handler: Replies) -> AsyncClient:
-    return AsyncClient(DSN, transport=httpx.MockTransport(handler))
+def mock_async_client(handler: Replies, dsn: str = DSN) -> AsyncClient:
+    return AsyncClient(dsn, transport=httpx.MockTransport(handler))
 
 
 # Each collection method: its name and arguments, the reply it gets, and the method,
-# path (escaped), query, and JSON body of the request it sends.
+# path (escaped), query, and JSON body of the request it sends to the database of the
+# DSN.
 OPERATIONS = [
     pytest.param(
         "list_collections",
         (),
         lambda: reply(name="list.json"),
         "GET",
-        "/v1/collections",
+        "/v1/db/reef/clct",
         "",
         None,
         id="list",
@@ -65,7 +72,7 @@ OPERATIONS = [
         ("ducks",),
         lambda: reply(201),
         "POST",
-        "/v1/collections",
+        "/v1/db/reef/clct",
         "",
         {"name": "ducks"},
         id="create-by-name",
@@ -75,7 +82,7 @@ OPERATIONS = [
         (Collection("ducks", permissions=6, write_regions=("localhost",)),),
         lambda: reply(201),
         "POST",
-        "/v1/collections",
+        "/v1/db/reef/clct",
         "",
         {"name": "ducks", "permissions": 6, "write_regions": ["localhost"]},
         id="create-with-metadata",
@@ -85,7 +92,7 @@ OPERATIONS = [
         ("ducks",),
         reply,
         "GET",
-        "/v1/collections/ducks",
+        "/v1/db/reef/clct/ducks",
         "",
         None,
         id="retrieve-by-name",
@@ -95,7 +102,7 @@ OPERATIONS = [
         (DUCKS_ID,),
         reply,
         "GET",
-        f"/v1/collections/{DUCKS_ID}",
+        f"/v1/db/reef/clct/{DUCKS_ID}",
         "",
         None,
         id="retrieve-by-id",
@@ -105,7 +112,7 @@ OPERATIONS = [
         ("café",),
         reply,
         "GET",
-        "/v1/collections/caf%C3%A9",
+        "/v1/db/reef/clct/caf%C3%A9",
         "",
         None,
         id="retrieve-escaped",
@@ -115,7 +122,7 @@ OPERATIONS = [
         (Collection("ducks", permissions=6),),
         reply,
         "PUT",
-        "/v1/collections/ducks",
+        "/v1/db/reef/clct/ducks",
         "",
         {"name": "ducks", "permissions": 6},
         id="update-by-name",
@@ -125,7 +132,7 @@ OPERATIONS = [
         (Collection(id=DUCKS_ID, permissions=4),),
         reply,
         "PUT",
-        f"/v1/collections/{DUCKS_ID}",
+        f"/v1/db/reef/clct/{DUCKS_ID}",
         "",
         {"id": DUCKS_ID, "permissions": 4},
         id="update-by-id",
@@ -135,7 +142,7 @@ OPERATIONS = [
         ("ducks",),
         lambda: reply(204, None),
         "DELETE",
-        "/v1/collections/ducks",
+        "/v1/db/reef/clct/ducks",
         "operation=drop",
         None,
         id="delete",
@@ -145,7 +152,7 @@ OPERATIONS = [
         ("café",),
         lambda: reply(204, None),
         "DELETE",
-        "/v1/collections/caf%C3%A9",
+        "/v1/db/reef/clct/caf%C3%A9",
         "operation=drop",
         None,
         id="delete-escaped",
@@ -377,3 +384,116 @@ async def test_async_update_collection_without_identifier():
     async with mock_async_client(Replies([])) as client:
         with pytest.raises(InvalidRequest):
             await client.update_collection(Collection())
+
+
+##########################################################################
+## Databases
+##########################################################################
+
+
+@pytest.mark.parametrize(
+    "dsn,path",
+    [
+        pytest.param("honu://localhost/reef", "/v1/db/reef/clct", id="reef"),
+        pytest.param("honu://localhost/REEF", "/v1/db/reef/clct", id="canonical"),
+        pytest.param(
+            "honu://localhost/Cafe%CC%81", "/v1/db/caf%C3%A9/clct", id="composed"
+        ),
+        pytest.param(
+            "honu://localhost:3264/Reef?tlsmode=disable",
+            "/v1/db/reef/clct",
+            id="options",
+        ),
+    ],
+)
+def test_collections_path(dsn: str, path: str):
+    """
+    The collections are under the DSN's database, in its canonical form and escaped.
+    """
+    handler = Replies([reply(name="list.json")])
+    with mock_client(handler, dsn) as client:
+        client.list_collections()
+    assert handler.requests[0].url.raw_path.decode() == path
+
+
+def test_database_dsn_object():
+    """
+    A parsed DSN keeps the database as written, and the client uses its canonical
+    form.
+    """
+    dsn = parse_dsn("honu://localhost/REEF?tlsmode=disable")
+    assert dsn.database == "REEF"
+    with Client(dsn, transport=httpx.MockTransport(Replies([]))) as client:
+        assert client.database == "reef"
+
+
+def test_invalid_database_dsn_object():
+    """
+    A DSN created without parse_dsn is checked too, as Go's NewDSN does.
+    """
+    dsn = DSNType(host="localhost", database="two words", tls_mode=TLSMode.DISABLE)
+    with pytest.raises(InvalidDSN, match='database "two words"'):
+        Client(dsn, transport=httpx.MockTransport(Replies([])))
+
+
+# Each collection method and its arguments.
+METHODS = [
+    pytest.param("list_collections", (), id="list"),
+    pytest.param("create_collection", ("ducks",), id="create"),
+    pytest.param("retrieve_collection", ("ducks",), id="retrieve"),
+    pytest.param("update_collection", (Collection("ducks"),), id="update"),
+    pytest.param("delete_collection", ("ducks",), id="delete"),
+]
+
+
+@pytest.mark.parametrize("name,args", METHODS)
+def test_no_database(name: str, args: tuple[Any, ...]):
+    """
+    A client whose DSN names no database raises NoDatabase from every collection
+    method without sending a request.
+    """
+    handler = Replies([])
+    with (
+        mock_client(handler, NO_DATABASE_DSN) as client,
+        pytest.raises(NoDatabase) as info,
+    ):
+        getattr(client, name)(*args)
+    assert handler.requests == []
+    assert str(info.value) == (
+        "the dsn must name a database to access its collections, objects, and indexes"
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name,args", METHODS)
+async def test_async_no_database(name: str, args: tuple[Any, ...]):
+    handler = Replies([])
+    async with mock_async_client(handler, NO_DATABASE_DSN) as client:
+        with pytest.raises(NoDatabase):
+            await getattr(client, name)(*args)
+    assert handler.requests == []
+
+
+@pytest.mark.parametrize("name", ["retrieve_collection", "delete_collection"])
+def test_empty_collection_id(name: str):
+    """
+    An empty ID or name raises InvalidRequest without sending a request, since
+    /v1/db/{db}/clct/ names no collection.
+    """
+    handler = Replies([])
+    with (
+        mock_client(handler) as client,
+        pytest.raises(InvalidRequest, match="the collection needs an ID or a name"),
+    ):
+        getattr(client, name)("")
+    assert handler.requests == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name", ["retrieve_collection", "delete_collection"])
+async def test_async_empty_collection_id(name: str):
+    handler = Replies([])
+    async with mock_async_client(handler) as client:
+        with pytest.raises(InvalidRequest, match="needs an ID or a name"):
+            await getattr(client, name)("")
+    assert handler.requests == []
