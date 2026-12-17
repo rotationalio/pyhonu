@@ -375,6 +375,18 @@ OPERATIONS = [
         id="retrieve-version-metadata",
     ),
     pytest.param(
+        "restore_version",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        {},
+        lambda: reply(200, "updated.json"),
+        "POST",
+        f"{OBJECT_PATH}/ver",
+        b'{"version":"1.2"}',
+        JSON,
+        {},
+        id="restore-version",
+    ),
+    pytest.param(
         "delete_object",
         ("ducks", OBJECT_ID),
         {},
@@ -584,6 +596,19 @@ async def test_async_retrieve_version_metadata():
     assert metadata.collection_id == "5M22SJZQ5TS0P53BPPCJAJ2ER6"
 
 
+def test_restore_version():
+    with mock_client(Replies([reply(200, "updated.json")])) as client:
+        metadata = client.restore_version("ducks", OBJECT_ID, Scalar(1, 2))
+    assert metadata == Metadata.from_json(load("updated.json"))
+
+
+@pytest.mark.anyio
+async def test_async_restore_version():
+    async with mock_async_client(Replies([reply(200, "updated.json")])) as client:
+        metadata = await client.restore_version("ducks", OBJECT_ID, Scalar(1, 2))
+    assert metadata.collection_id == "5M22SJZQ5TS0P53BPPCJAJ2ER6"
+
+
 # The status of a reply to HEAD and the state of the object.
 STATES = [
     pytest.param(200, ObjectState.LIVE, id="live"),
@@ -768,6 +793,22 @@ ERRORS = [
         id="retrieve-version-metadata-deleted",
     ),
     pytest.param(
+        "restore_version",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        {},
+        error(404, "object not found"),
+        NotFound,
+        id="restore-version-not-found",
+    ),
+    pytest.param(
+        "restore_version",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        {},
+        error(400, "cannot restore a tombstone"),
+        APIError,
+        id="restore-version-tombstone",
+    ),
+    pytest.param(
         "delete_object",
         ("ducks", OBJECT_ID),
         {},
@@ -924,6 +965,19 @@ INVALID_IDS = [
             ("mallard", "must be a ULID", "not-ulid"),
         )
     ),
+    *(
+        pytest.param(
+            "restore_version",
+            ("ducks", object_id, Scalar(1, 2)),
+            {},
+            message,
+            id=f"restore_version-{case}",
+        )
+        for object_id, message, case in (
+            ("", "the object needs an ID", "empty"),
+            ("mallard", "must be a ULID", "not-ulid"),
+        )
+    ),
 ]
 
 
@@ -964,6 +1018,7 @@ METHODS = [
         (OBJECT_ID, Scalar(1, 2)),
         id="retrieve-version-metadata",
     ),
+    pytest.param("restore_version", (OBJECT_ID, Scalar(1, 2)), id="restore-version"),
     pytest.param("delete_object", (OBJECT_ID,), id="delete"),
     pytest.param("destroy_object", (OBJECT_ID,), id="destroy"),
 ]

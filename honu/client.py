@@ -34,6 +34,7 @@ from .api import (
     CountReply,
     StatusReply,
     StreamStatus,
+    RestoreRequest,
 )
 from .dsn import DSN, TLSMode, parse_dsn, check_database
 from .tls import configure_tls
@@ -366,6 +367,22 @@ class BaseClient:
         """
         path = f"{self._version_path(collection_id, object_id, version)}/meta"
         return build_request(self.endpoint, "GET", path, reply=Metadata)
+
+    def _restore_version_request(
+        self, collection_id: str, object_id: str, version: Scalar
+    ) -> httpx.Request:
+        """
+        Returns a request that restores the version of the object, creating a new
+        version with the document and metadata of the restored version.
+        """
+        path = self._versions_path(collection_id, object_id)
+        return build_request(
+            self.endpoint,
+            "POST",
+            path,
+            data=RestoreRequest(version=str(version)).to_json(),
+            reply=Metadata,
+        )
 
     def _delete_object_request(
         self, collection_id: str, object_id: str, destroy: bool
@@ -815,6 +832,19 @@ class Client(BaseClient):
         )
         return read_reply(self._send(request), Metadata)
 
+    def restore_version(
+        self, collection_id: str, object_id: str, version: Scalar
+    ) -> Metadata:
+        """
+        Restores the version of the object: creates a new version with the document
+        and metadata of the restored version. Returns the metadata of the new
+        version. Raises NotFound if the object or version was never stored, Deleted
+        if it was deleted or destroyed, and InvalidRequest without sending a
+        request if the object ID is not a ULID.
+        """
+        request = self._restore_version_request(collection_id, object_id, version)
+        return read_reply(self._send(request), Metadata)
+
     def retrieve_metadata(self, collection_id: str, object_id: str) -> Metadata:
         """
         Returns the metadata of the latest version of the object, without its
@@ -1155,6 +1185,15 @@ class AsyncClient(BaseClient):
         request = self._retrieve_version_metadata_request(
             collection_id, object_id, version
         )
+        return read_reply(await self._send(request), Metadata)
+
+    async def restore_version(
+        self, collection_id: str, object_id: str, version: Scalar
+    ) -> Metadata:
+        """
+        Restores a version of an object (see Client.restore_version).
+        """
+        request = self._restore_version_request(collection_id, object_id, version)
         return read_reply(await self._send(request), Metadata)
 
     async def retrieve_metadata(self, collection_id: str, object_id: str) -> Metadata:
