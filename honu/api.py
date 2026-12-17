@@ -12,7 +12,7 @@ from collections.abc import Mapping
 
 from .exceptions import InvalidReply
 
-__all__ = ["Decodable", "StatusReply"]
+__all__ = ["CountReply", "Decodable", "StatusReply"]
 
 
 class Decodable(Protocol):
@@ -50,6 +50,29 @@ class StatusReply:
             uptime=json_string(data, "uptime"),
             version=json_string(data, "version"),
         )
+
+
+@dataclass(frozen=True)
+class CountReply:
+    """
+    The number of live objects in a collection, from
+    ``GET /v1/db/{db}/clct/{clct}/count``; deleted objects are not counted.
+    """
+
+    count: int
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        if not isinstance(data, Mapping):
+            raise InvalidReply(f"{InvalidReply.default_message}: expected an object")
+
+        count = data.get("count")
+        # bool is a subclass of int, but true is not a number in JSON.
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            raise InvalidReply(
+                f"{InvalidReply.default_message}: count must be a non-negative integer"
+            )
+        return cls(count=count)
 
 
 def json_string(data: Mapping[str, Any], key: str, required: bool = False) -> str:
