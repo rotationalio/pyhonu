@@ -563,3 +563,129 @@ async def test_async_list_versions(async_honu: AsyncClient):
 
     with pytest.raises(NotFound):
         await anext(async_honu.list_versions("ducks", new_ulid()))
+
+
+##########################################################################
+## Retrieve and restore versions
+##########################################################################
+
+
+def test_retrieve_version(honu_client: Client):
+    """
+    Retrieve a specific version of an object, including its tombstone after a
+    delete, and the errors of retrieving a version that does not exist.
+    """
+    mallard = honu_client.create_object("ducks", b"v1", TEXT)
+    oid = object_id(mallard)
+    v1 = version(mallard)
+    updated = honu_client.update_object("ducks", oid, b"v2", TEXT)
+    v2 = version(updated)
+
+    obj = honu_client.retrieve_version("ducks", oid, v1)
+    assert obj.data == b"v1"
+    assert version(obj.metadata) == v1
+
+    meta = honu_client.retrieve_version_metadata("ducks", oid, v1)
+    assert meta.object_id == oid
+    assert version(meta) == v1
+
+    obj = honu_client.retrieve_version("ducks", oid, v2)
+    assert obj.data == b"v2"
+    assert version(obj.metadata) == v2
+
+    with pytest.raises(NotFound):
+        honu_client.retrieve_version("ducks", oid, Scalar(99, 99))
+    with pytest.raises(NotFound):
+        honu_client.retrieve_version_metadata("ducks", oid, Scalar(99, 99))
+
+    # A deleted object's versions are still retrievable, including its tombstone.
+    honu_client.delete_object("ducks", oid)
+    obj = honu_client.retrieve_version("ducks", oid, v1)
+    assert obj.data == b"v1"
+
+    # The tombstone version (the newest, from list_versions) is also retrievable.
+    # Its is_tombstone flag is not set, since retrieve_version reads metadata from
+    # headers, not lani; sc-42103 will fix this.
+    versions = list(honu_client.list_versions("ducks", oid))
+    tombstone_scalar = version(versions[0].metadata)
+    honu_client.retrieve_version("ducks", oid, tombstone_scalar)
+
+    with pytest.raises(NotFound):
+        honu_client.retrieve_version("ducks", new_ulid(), v1)
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_version(async_honu: AsyncClient):
+    mallard = await async_honu.create_object("ducks", b"v1", TEXT)
+    oid = object_id(mallard)
+    v1 = version(mallard)
+    await async_honu.update_object("ducks", oid, b"v2", TEXT)
+
+    obj = await async_honu.retrieve_version("ducks", oid, v1)
+    assert obj.data == b"v1"
+    assert version(obj.metadata) == v1
+
+    meta = await async_honu.retrieve_version_metadata("ducks", oid, v1)
+    assert meta.object_id == oid
+
+    with pytest.raises(NotFound):
+        await async_honu.retrieve_version("ducks", oid, Scalar(99, 99))
+
+
+def test_restore_version(honu_client: Client):
+    """
+    Restore an earlier version of an object, creating a new version with the
+    document of the restored version. Restoring the latest version writes
+    nothing, and restoring a version of a deleted object brings it back.
+    """
+    mallard = honu_client.create_object("ducks", b"v1", TEXT)
+    oid = object_id(mallard)
+    v1 = version(mallard)
+    updated = honu_client.update_object("ducks", oid, b"v2", TEXT)
+    v2 = version(updated)
+
+    restored = honu_client.restore_version("ducks", oid, v1)
+    assert version(restored) > v2
+    assert restored.object_id == oid
+
+    obj = honu_client.retrieve_object("ducks", oid)
+    assert obj.data == b"v1"
+
+    # Restoring the latest version writes nothing.
+    latest = honu_client.restore_version("ducks", oid, version(restored))
+    assert version(latest) == version(restored)
+
+    # Restoring a version of a deleted object brings it back.
+    honu_client.delete_object("ducks", oid)
+    revived = honu_client.restore_version("ducks", oid, v2)
+    assert version(revived) > version(restored)
+    assert honu_client.object_exists("ducks", oid) is ObjectState.LIVE
+
+    # Restoring a tombstone raises an error.
+    versions = list(honu_client.list_versions("ducks", oid))
+    with pytest.raises(APIError):
+        honu_client.restore_version("ducks", oid, version(versions[1].metadata))
+
+    with pytest.raises(NotFound):
+        honu_client.restore_version("ducks", oid, Scalar(99, 99))
+
+    with pytest.raises(NotFound):
+        honu_client.restore_version("ducks", new_ulid(), v1)
+
+
+@pytest.mark.anyio
+async def test_async_restore_version(async_honu: AsyncClient):
+    mallard = await async_honu.create_object("ducks", b"v1", TEXT)
+    oid = object_id(mallard)
+    v0 = version(mallard)
+    await async_honu.update_object("ducks", oid, b"v2", TEXT)
+
+    restored = await async_honu.restore_version("ducks", oid, v0)
+    assert version(restored) > v0
+    assert restored.object_id == oid
+
+    obj = await async_honu.retrieve_object("ducks", oid)
+    assert obj.data == b"v1"
+
+    with pytest.raises(NotFound):
+        await async_honu.restore_version("ducks", oid, Scalar(99, 99))
