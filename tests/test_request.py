@@ -116,7 +116,7 @@ def test_build_request():
     assert request.method == "GET"
     assert request.url == "http://localhost:3264/v1/status"
     assert request.headers["User-Agent"] == user_agent()
-    assert request.headers["Accept"] == "application/json"
+    assert request.headers["Accept"] == LANI
     assert request.headers["Accept-Language"] == "en-US,en"
     assert "Content-Type" not in request.headers
     assert request.content == b""
@@ -210,7 +210,7 @@ def test_build_request_with_headers():
     )
     assert request.headers["If-Match"] == '"1.2"'
     assert request.headers["Honu-Owner"] == "me"
-    assert request.headers["Accept"] == "application/json"
+    assert request.headers["Accept"] == LANI
 
 
 def test_build_request_with_params():

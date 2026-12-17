@@ -81,8 +81,8 @@ WAIT_FOR_READY_TIMEOUT = 300.0
 STATUS_PATH = "/v1/status"
 
 # The format that the client sends and accepts unless the format argument chooses
-# another. JSON for now; lani becomes the default once both clients negotiate it.
-DEFAULT_FORMAT = JSON
+# another: lani, which every API type supports, with JSON as the fallback.
+DEFAULT_FORMAT = LANI
 
 # The formats that the client can send and receive, by name and by media type.
 FORMAT_NAMES = {

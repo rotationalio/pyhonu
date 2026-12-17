@@ -22,6 +22,7 @@ from mocks import (
 
 from honu.api import StatusReply
 from honu.dsn import TLSMode, parse_dsn
+from honu.lani import marshal
 from honu.client import Client
 from honu.request import DEFAULT_FORMAT, user_agent
 from honu.exceptions import (
@@ -169,9 +170,18 @@ def test_status():
     (request,) = handler.requests
     assert request.method == "GET"
     assert request.url == "http://localhost:3264/v1/status"
-    assert request.headers["Accept"] == "application/json"
+    assert request.headers["Accept"] == LANI
     assert request.headers["User-Agent"] == user_agent()
     assert len(request.headers["X-Request-ID"]) == 26
+
+
+def test_status_lani():
+    reply = StatusReply(**STATUS)
+    handler = Replies(
+        [httpx.Response(200, headers={"Content-Type": LANI}, content=marshal(reply))]
+    )
+    with mock_client(handler) as client:
+        assert client.status() == reply
 
 
 def test_format():

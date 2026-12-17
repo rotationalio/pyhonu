@@ -16,9 +16,11 @@ import pytest
 
 from mocks import DSN, Replies
 
+from honu.lani import marshal
 from honu.client import Client, AsyncClient
 from honu.metadata import Scalar, Database, Compression, CompressionAlgorithm
 from honu.exceptions import (
+    LANI,
     APIError,
     NotFound,
     ErrorDetail,
@@ -180,7 +182,7 @@ def check_request(
 ):
     assert request.method == method
     assert request.url.raw_path.decode() == path
-    assert request.headers["Accept"] == "application/json"
+    assert request.headers["Accept"] == LANI
     if body is None:
         assert request.content == b""
         assert "Content-Type" not in request.headers
@@ -266,6 +268,16 @@ def test_list_databases_empty():
     """
     with mock_client(Replies([httpx.Response(200, json=[])])) as client:
         assert client.list_databases() == []
+
+
+def test_list_databases_lani():
+    databases = [Database.from_json(item) for item in load("list.json")]
+    content = b"".join(marshal(database) for database in databases)
+    handler = Replies(
+        [httpx.Response(200, headers={"Content-Type": LANI}, content=content)]
+    )
+    with mock_client(handler) as client:
+        assert client.list_databases() == databases
 
 
 def test_list_databases_not_a_list():

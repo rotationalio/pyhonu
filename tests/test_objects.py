@@ -22,6 +22,7 @@ from honu.client import Client, AsyncClient
 from honu.objects import Object, ObjectState
 from honu.metadata import Scalar, Version, Metadata, SchemaVersion
 from honu.exceptions import (
+    LANI,
     Deleted,
     APIError,
     NotFound,
@@ -425,9 +426,9 @@ def check_request(
     assert request.url.raw_path.decode() == path
     # A retrieve, the only GET of an object's path, accepts the document in any
     # type, since the replica sends it as it was stored. A version retrieve
-    # (.../ver/{ver}) is the same; a metadata reply (.../meta) is JSON.
+    # (.../ver/{ver}) is the same; a metadata reply (.../meta) is lani.
     retrieve = method == "GET" and "/obj/" in path and not path.endswith("/meta")
-    accept = "*/*" if retrieve else JSON
+    accept = "*/*" if retrieve else LANI
     assert request.headers["Accept"] == accept
     assert request.content == content
     assert request.headers.get("Content-Type") == mime
@@ -504,6 +505,15 @@ async def test_async_create_and_update_object():
         updated = await client.update_object("ducks", OBJECT_ID, DOCUMENT, JSON)
         assert updated.version is not None
         assert updated.version.parent == Scalar(1, 1)
+
+
+def test_retrieve_metadata_lani():
+    metadata = Metadata.from_json(load("full.json"))
+    handler = Replies(
+        [httpx.Response(200, headers={"Content-Type": LANI}, content=marshal(metadata))]
+    )
+    with mock_client(handler) as client:
+        assert client.retrieve_metadata("ducks", OBJECT_ID) == metadata
 
 
 def test_retrieve_object():

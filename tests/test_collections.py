@@ -17,9 +17,12 @@ from mocks import Replies
 
 from honu.dsn import DSN as DSNType
 from honu.dsn import TLSMode, parse_dsn
+from honu.lani import marshal
 from honu.client import Client, AsyncClient
+from honu.streams import encode_collection_list
 from honu.metadata import Scalar, Collection
 from honu.exceptions import (
+    LANI,
     APIError,
     NotFound,
     InvalidDSN,
@@ -169,7 +172,7 @@ def check_request(
 ):
     assert request.method == method
     assert request.url.raw_path.decode() == path + (f"?{query}" if query else "")
-    assert request.headers["Accept"] == "application/json"
+    assert request.headers["Accept"] == LANI
     if body is None:
         assert request.content == b""
         assert "Content-Type" not in request.headers
@@ -233,6 +236,34 @@ async def test_async_list_collections():
 def test_list_collections_empty():
     with mock_client(Replies([httpx.Response(200, json=[])])) as client:
         assert client.list_collections() == []
+
+
+def test_list_collections_lani():
+    collections = [Collection.from_json(item) for item in load("list.json")]
+    handler = Replies(
+        [
+            httpx.Response(
+                200,
+                headers={"Content-Type": LANI},
+                content=encode_collection_list(collections),
+            )
+        ]
+    )
+    with mock_client(handler) as client:
+        assert client.list_collections() == collections
+
+
+def test_retrieve_collection_lani():
+    collection = Collection.from_json(load("full.json"))
+    handler = Replies(
+        [
+            httpx.Response(
+                200, headers={"Content-Type": LANI}, content=marshal(collection)
+            )
+        ]
+    )
+    with mock_client(handler) as client:
+        assert client.retrieve_collection("ducks") == collection
 
 
 def test_list_collections_not_a_list():
