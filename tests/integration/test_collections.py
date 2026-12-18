@@ -9,8 +9,8 @@ import pytest
 
 from honu.ulid import new_ulid
 from honu.client import Client, AsyncClient
-from honu.metadata import Collection
-from honu.exceptions import APIError, NotFound, AlreadyExists
+from honu.metadata import Scalar, Collection
+from honu.exceptions import APIError, NotFound, NotModified, AlreadyExists
 
 pytestmark = pytest.mark.integration
 
@@ -238,3 +238,53 @@ async def test_async_delete_collection(async_honu: AsyncClient):
 
     await async_honu.delete_collection(cafe.id)
     assert await async_honu.list_collections() == []
+
+
+##########################################################################
+## Conditional retrieves
+##########################################################################
+
+
+def test_retrieve_collection_if_none_match(honu: Client):
+    ducks = honu.create_collection("ducks")
+    assert ducks.id is not None
+    assert ducks.version is not None
+    current = ducks.version.scalar
+
+    for identifier in ("ducks", ducks.id):
+        with pytest.raises(NotModified):
+            honu.retrieve_collection(identifier, if_none_match=current)
+
+    stale = honu.retrieve_collection("ducks", if_none_match=Scalar(PID, 99))
+    assert stale.id == ducks.id
+
+    updated = honu.update_collection(Collection("ducks", permissions=6))
+    changed = honu.retrieve_collection("ducks", if_none_match=current)
+    assert changed.permissions == 6
+    assert changed.version == updated.version
+
+    with pytest.raises(NotFound):
+        honu.retrieve_collection("geese", if_none_match="*")
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_collection_if_none_match(async_honu: AsyncClient):
+    ducks = await async_honu.create_collection("ducks")
+    assert ducks.id is not None
+    assert ducks.version is not None
+    current = ducks.version.scalar
+
+    for identifier in ("ducks", ducks.id):
+        with pytest.raises(NotModified):
+            await async_honu.retrieve_collection(identifier, if_none_match=current)
+
+    stale = await async_honu.retrieve_collection("ducks", if_none_match=Scalar(PID, 99))
+    assert stale.id == ducks.id
+
+    updated = await async_honu.update_collection(Collection("ducks", permissions=6))
+    changed = await async_honu.retrieve_collection("ducks", if_none_match=current)
+    assert changed.permissions == 6
+    assert changed.version == updated.version
+
+    with pytest.raises(NotFound):
+        await async_honu.retrieve_collection("geese", if_none_match="*")
