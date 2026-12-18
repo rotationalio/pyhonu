@@ -361,42 +361,76 @@ class BaseClient:
         return self._request("HEAD", path)
 
     def _retrieve_object_request(
-        self, collection_id: str, object_id: str
+        self,
+        collection_id: str,
+        object_id: str,
+        *,
+        if_none_match: IfNoneMatch | None = None,
     ) -> httpx.Request:
         """
         Returns a request for the latest version of the object and its document,
-        which the replica sends in the document's own type.
+        which the replica sends in the document's own type, conditional on the
+        entity tags if they are given.
         """
         path = self._object_path(collection_id, object_id)
-        return self._request("GET", path, headers={"Accept": "*/*"})
+        headers = {"Accept": "*/*", **if_none_match_headers(if_none_match)}
+        return self._request("GET", path, headers=headers)
 
     def _retrieve_metadata_request(
-        self, collection_id: str, object_id: str
+        self,
+        collection_id: str,
+        object_id: str,
+        *,
+        if_none_match: IfNoneMatch | None = None,
     ) -> httpx.Request:
         """
-        Returns a request for the metadata of the latest version of the object.
+        Returns a request for the metadata of the latest version of the object,
+        conditional on the entity tags if they are given.
         """
         path = f"{self._object_path(collection_id, object_id)}/meta"
-        return self._request("GET", path, reply=Metadata)
+        return self._request(
+            "GET",
+            path,
+            headers=if_none_match_headers(if_none_match),
+            reply=Metadata,
+        )
 
     def _retrieve_version_request(
-        self, collection_id: str, object_id: str, version: Scalar
+        self,
+        collection_id: str,
+        object_id: str,
+        version: Scalar,
+        *,
+        if_none_match: IfNoneMatch | None = None,
     ) -> httpx.Request:
         """
         Returns a request for the version of the object, which the replica sends
-        in the document's own type, as in a retrieve of the latest version.
+        in the document's own type, as in a retrieve of the latest version,
+        conditional on the entity tags if they are given.
         """
         path = self._version_path(collection_id, object_id, version)
-        return self._request("GET", path, headers={"Accept": "*/*"})
+        headers = {"Accept": "*/*", **if_none_match_headers(if_none_match)}
+        return self._request("GET", path, headers=headers)
 
     def _retrieve_version_metadata_request(
-        self, collection_id: str, object_id: str, version: Scalar
+        self,
+        collection_id: str,
+        object_id: str,
+        version: Scalar,
+        *,
+        if_none_match: IfNoneMatch | None = None,
     ) -> httpx.Request:
         """
-        Returns a request for the metadata of the version of the object.
+        Returns a request for the metadata of the version of the object,
+        conditional on the entity tags if they are given.
         """
         path = f"{self._version_path(collection_id, object_id, version)}/meta"
-        return self._request("GET", path, reply=Metadata)
+        return self._request(
+            "GET",
+            path,
+            headers=if_none_match_headers(if_none_match),
+            reply=Metadata,
+        )
 
     def _restore_version_request(
         self, collection_id: str, object_id: str, version: Scalar
@@ -835,7 +869,13 @@ class Client(BaseClient):
         request = self._object_exists_request(collection_id, object_id)
         return decode_object_state(self._send(request))
 
-    def retrieve_object(self, collection_id: str, object_id: str) -> Object:
+    def retrieve_object(
+        self,
+        collection_id: str,
+        object_id: str,
+        *,
+        if_none_match: IfNoneMatch | None = None,
+    ) -> Object:
         """
         Returns the latest version of the object: its document as bytes, and its
         metadata, which the replica sends as headers (see Metadata.from_headers)::
@@ -845,35 +885,54 @@ class Client(BaseClient):
                 duck = json.loads(obj.data)
 
         The metadata has the object ID, version scalar, MIME type, schema, owner,
-        group, and times; use retrieve_metadata for all of it. Raises NotFound if the
-        object was never stored, Deleted if it was deleted or destroyed, and
-        InvalidRequest without sending a request if the object ID is not a ULID.
+        group, and times; use retrieve_metadata for all of it. If entity tags are
+        given, sends them in If-None-Match and raises NotModified when the latest
+        version matches one of them. Raises NotFound if the object was never stored,
+        Deleted if it was deleted or destroyed, InvalidETag for an invalid entity
+        tag, and InvalidRequest without sending a request if the object ID is not a
+        ULID.
         """
-        request = self._retrieve_object_request(collection_id, object_id)
+        request = self._retrieve_object_request(
+            collection_id, object_id, if_none_match=if_none_match
+        )
         return decode_object(self._send(request))
 
     def retrieve_version(
-        self, collection_id: str, object_id: str, version: Scalar
+        self,
+        collection_id: str,
+        object_id: str,
+        version: Scalar,
+        *,
+        if_none_match: IfNoneMatch | None = None,
     ) -> Object:
         """
         Returns the version of the object: its document as bytes, and its
-        metadata, which the replica sends as headers (see retrieve_object). Raises
-        NotFound if the object or version was never stored, Deleted if it was
-        deleted or destroyed, and InvalidRequest without sending a request if the
-        object ID is not a ULID.
+        metadata, which the replica sends as headers (see retrieve_object). If
+        entity tags are given, sends them in If-None-Match and raises NotModified
+        when the version matches one of them. Raises NotFound if the object or
+        version was never stored, Deleted if it was deleted or destroyed,
+        InvalidETag for an invalid entity tag, and InvalidRequest without sending
+        a request if the object ID is not a ULID.
         """
-        request = self._retrieve_version_request(collection_id, object_id, version)
+        request = self._retrieve_version_request(
+            collection_id, object_id, version, if_none_match=if_none_match
+        )
         return decode_object(self._send(request))
 
     def retrieve_version_metadata(
-        self, collection_id: str, object_id: str, version: Scalar
+        self,
+        collection_id: str,
+        object_id: str,
+        version: Scalar,
+        *,
+        if_none_match: IfNoneMatch | None = None,
     ) -> Metadata:
         """
         Returns the metadata of the version of the object, without its document.
         Raises the errors of retrieve_version.
         """
         request = self._retrieve_version_metadata_request(
-            collection_id, object_id, version
+            collection_id, object_id, version, if_none_match=if_none_match
         )
         return read_reply(self._send(request), Metadata)
 
@@ -890,12 +949,20 @@ class Client(BaseClient):
         request = self._restore_version_request(collection_id, object_id, version)
         return read_reply(self._send(request), Metadata)
 
-    def retrieve_metadata(self, collection_id: str, object_id: str) -> Metadata:
+    def retrieve_metadata(
+        self,
+        collection_id: str,
+        object_id: str,
+        *,
+        if_none_match: IfNoneMatch | None = None,
+    ) -> Metadata:
         """
         Returns the metadata of the latest version of the object, without its
         document. Raises the errors of retrieve_object.
         """
-        request = self._retrieve_metadata_request(collection_id, object_id)
+        request = self._retrieve_metadata_request(
+            collection_id, object_id, if_none_match=if_none_match
+        )
         return read_reply(self._send(request), Metadata)
 
     def delete_object(self, collection_id: str, object_id: str) -> None:
@@ -1212,31 +1279,51 @@ class AsyncClient(BaseClient):
         request = self._object_exists_request(collection_id, object_id)
         return decode_object_state(await self._send(request))
 
-    async def retrieve_object(self, collection_id: str, object_id: str) -> Object:
+    async def retrieve_object(
+        self,
+        collection_id: str,
+        object_id: str,
+        *,
+        if_none_match: IfNoneMatch | None = None,
+    ) -> Object:
         """
         Returns the latest version of an object (see Client.retrieve_object).
         """
-        request = self._retrieve_object_request(collection_id, object_id)
+        request = self._retrieve_object_request(
+            collection_id, object_id, if_none_match=if_none_match
+        )
         return decode_object(await self._send(request))
 
     async def retrieve_version(
-        self, collection_id: str, object_id: str, version: Scalar
+        self,
+        collection_id: str,
+        object_id: str,
+        version: Scalar,
+        *,
+        if_none_match: IfNoneMatch | None = None,
     ) -> Object:
         """
         Returns a version of an object (see Client.retrieve_version).
         """
-        request = self._retrieve_version_request(collection_id, object_id, version)
+        request = self._retrieve_version_request(
+            collection_id, object_id, version, if_none_match=if_none_match
+        )
         return decode_object(await self._send(request))
 
     async def retrieve_version_metadata(
-        self, collection_id: str, object_id: str, version: Scalar
+        self,
+        collection_id: str,
+        object_id: str,
+        version: Scalar,
+        *,
+        if_none_match: IfNoneMatch | None = None,
     ) -> Metadata:
         """
         Returns the metadata of a version of an object (see
         Client.retrieve_version_metadata).
         """
         request = self._retrieve_version_metadata_request(
-            collection_id, object_id, version
+            collection_id, object_id, version, if_none_match=if_none_match
         )
         return read_reply(await self._send(request), Metadata)
 
@@ -1249,11 +1336,19 @@ class AsyncClient(BaseClient):
         request = self._restore_version_request(collection_id, object_id, version)
         return read_reply(await self._send(request), Metadata)
 
-    async def retrieve_metadata(self, collection_id: str, object_id: str) -> Metadata:
+    async def retrieve_metadata(
+        self,
+        collection_id: str,
+        object_id: str,
+        *,
+        if_none_match: IfNoneMatch | None = None,
+    ) -> Metadata:
         """
         Returns the metadata of an object (see Client.retrieve_metadata).
         """
-        request = self._retrieve_metadata_request(collection_id, object_id)
+        request = self._retrieve_metadata_request(
+            collection_id, object_id, if_none_match=if_none_match
+        )
         return read_reply(await self._send(request), Metadata)
 
     async def delete_object(self, collection_id: str, object_id: str) -> None:

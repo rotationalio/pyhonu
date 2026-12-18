@@ -28,6 +28,8 @@ from honu.exceptions import (
     APIError,
     NotFound,
     NoDatabase,
+    InvalidETag,
+    NotModified,
     InvalidReply,
     AlreadyExists,
     InvalidRequest,
@@ -53,6 +55,7 @@ OBJECT_HEADERS = (
     "Honu-Owner",
     "Honu-Group",
     "If-Match",
+    "If-None-Match",
     "Honu-Destroy",
 )
 
@@ -377,6 +380,54 @@ OPERATIONS = [
         id="retrieve-version-metadata",
     ),
     pytest.param(
+        "retrieve_object",
+        ("ducks", OBJECT_ID),
+        {"if_none_match": Scalar(1, 2)},
+        retrieve_reply,
+        "GET",
+        OBJECT_PATH,
+        b"",
+        None,
+        {"If-None-Match": '"1.2"'},
+        id="retrieve-conditional",
+    ),
+    pytest.param(
+        "retrieve_version",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        {"if_none_match": "1.2"},
+        retrieve_reply,
+        "GET",
+        VERSION_PATH,
+        b"",
+        None,
+        {"If-None-Match": '"1.2"'},
+        id="retrieve-version-conditional",
+    ),
+    pytest.param(
+        "retrieve_metadata",
+        ("ducks", OBJECT_ID),
+        {"if_none_match": (Scalar(1, 1), "1.2")},
+        lambda: reply(200, "updated.json"),
+        "GET",
+        f"{OBJECT_PATH}/meta",
+        b"",
+        None,
+        {"If-None-Match": '"1.1", "1.2"'},
+        id="retrieve-metadata-conditional",
+    ),
+    pytest.param(
+        "retrieve_version_metadata",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        {"if_none_match": "*"},
+        lambda: reply(200, "updated.json"),
+        "GET",
+        f"{VERSION_PATH}/meta",
+        b"",
+        None,
+        {"If-None-Match": "*"},
+        id="retrieve-version-metadata-conditional",
+    ),
+    pytest.param(
         "restore_version",
         ("ducks", OBJECT_ID, Scalar(1, 2)),
         {},
@@ -411,6 +462,22 @@ OPERATIONS = [
         None,
         {"Honu-Destroy": "true"},
         id="destroy",
+    ),
+]
+
+
+CONDITIONAL_METHODS = [
+    pytest.param("retrieve_object", ("ducks", OBJECT_ID), id="object"),
+    pytest.param("retrieve_metadata", ("ducks", OBJECT_ID), id="metadata"),
+    pytest.param(
+        "retrieve_version",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        id="version",
+    ),
+    pytest.param(
+        "retrieve_version_metadata",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        id="version-metadata",
     ),
 ]
 
@@ -478,6 +545,42 @@ async def test_async_requests(
     async with mock_async_client(handler) as client:
         await getattr(client, name)(*args, **kwargs)
     check_request(handler.requests[0], method, path, content, mime, headers)
+
+
+@pytest.mark.parametrize("name,args", CONDITIONAL_METHODS)
+def test_conditional_not_modified(name: str, args: tuple[Any, ...]):
+    handler = Replies([httpx.Response(304, content=b"not a reply")])
+    with mock_client(handler) as client, pytest.raises(NotModified):
+        getattr(client, name)(*args, if_none_match="1.2")
+    assert handler.requests[0].headers["If-None-Match"] == '"1.2"'
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name,args", CONDITIONAL_METHODS)
+async def test_async_conditional_not_modified(name: str, args: tuple[Any, ...]):
+    handler = Replies([httpx.Response(304, content=b"not a reply")])
+    async with mock_async_client(handler) as client:
+        with pytest.raises(NotModified):
+            await getattr(client, name)(*args, if_none_match="1.2")
+    assert handler.requests[0].headers["If-None-Match"] == '"1.2"'
+
+
+@pytest.mark.parametrize("name,args", CONDITIONAL_METHODS)
+def test_conditional_invalid_etag(name: str, args: tuple[Any, ...]):
+    handler = Replies([])
+    with mock_client(handler) as client, pytest.raises(InvalidETag):
+        getattr(client, name)(*args, if_none_match='"1.2"')
+    assert handler.requests == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name,args", CONDITIONAL_METHODS)
+async def test_async_conditional_invalid_etag(name: str, args: tuple[Any, ...]):
+    handler = Replies([])
+    async with mock_async_client(handler) as client:
+        with pytest.raises(InvalidETag):
+            await getattr(client, name)(*args, if_none_match='"1.2"')
+    assert handler.requests == []
 
 
 ##########################################################################
@@ -864,6 +967,96 @@ async def test_async_errors(
         with pytest.raises(cls) as info:
             await getattr(client, name)(*args, **kwargs)
     assert type(info.value) is cls
+
+
+CONDITIONAL_ERRORS = [
+    pytest.param(
+        "retrieve_object",
+        ("ducks", OBJECT_ID),
+        error(404, "object not found"),
+        NotFound,
+        id="object-not-found",
+    ),
+    pytest.param(
+        "retrieve_object",
+        ("ducks", OBJECT_ID),
+        error(410, "object has been deleted"),
+        Deleted,
+        id="object-deleted",
+    ),
+    pytest.param(
+        "retrieve_metadata",
+        ("ducks", OBJECT_ID),
+        error(404, "object not found"),
+        NotFound,
+        id="metadata-not-found",
+    ),
+    pytest.param(
+        "retrieve_metadata",
+        ("ducks", OBJECT_ID),
+        error(410, "object has been deleted"),
+        Deleted,
+        id="metadata-deleted",
+    ),
+    pytest.param(
+        "retrieve_version",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        error(404, "object not found"),
+        NotFound,
+        id="version-not-found",
+    ),
+    pytest.param(
+        "retrieve_version",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        error(410, "object has been deleted"),
+        Deleted,
+        id="version-deleted",
+    ),
+    pytest.param(
+        "retrieve_version_metadata",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        error(404, "object not found"),
+        NotFound,
+        id="version-metadata-not-found",
+    ),
+    pytest.param(
+        "retrieve_version_metadata",
+        ("ducks", OBJECT_ID, Scalar(1, 2)),
+        error(410, "object has been deleted"),
+        Deleted,
+        id="version-metadata-deleted",
+    ),
+]
+
+
+@pytest.mark.parametrize("name,args,factory,cls", CONDITIONAL_ERRORS)
+def test_conditional_errors(
+    name: str,
+    args: tuple[Any, ...],
+    factory: Callable[[], httpx.Response],
+    cls: type[APIError],
+):
+    handler = Replies([factory()])
+    with mock_client(handler) as client, pytest.raises(cls) as info:
+        getattr(client, name)(*args, if_none_match="*")
+    assert type(info.value) is cls
+    assert handler.requests[0].headers["If-None-Match"] == "*"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name,args,factory,cls", CONDITIONAL_ERRORS)
+async def test_async_conditional_errors(
+    name: str,
+    args: tuple[Any, ...],
+    factory: Callable[[], httpx.Response],
+    cls: type[APIError],
+):
+    handler = Replies([factory()])
+    async with mock_async_client(handler) as client:
+        with pytest.raises(cls) as info:
+            await getattr(client, name)(*args, if_none_match="*")
+    assert type(info.value) is cls
+    assert handler.requests[0].headers["If-None-Match"] == "*"
 
 
 def test_unsupported_media_type():
