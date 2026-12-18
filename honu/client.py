@@ -48,6 +48,7 @@ from .request import (
     STATUS_PATH,
     DEFAULT_FORMAT,
     WAIT_FOR_READY_TIMEOUT,
+    IfNoneMatch,
     backoff,
     read_list,
     read_reply,
@@ -60,6 +61,7 @@ from .request import (
     request_timeout,
     check_stream_status,
     decode_object_state,
+    if_none_match_headers,
 )
 from .streams import ObjectStreamReader
 from .metadata import Scalar, Database, Metadata, Collection, SchemaVersion
@@ -212,12 +214,20 @@ class BaseClient:
             reply=Database,
         )
 
-    def _retrieve_database_request(self, name: str) -> httpx.Request:
+    def _retrieve_database_request(
+        self, name: str, *, if_none_match: IfNoneMatch | None = None
+    ) -> httpx.Request:
         """
-        Returns a request for the metadata of the database with the name.
+        Returns a request for the metadata of the database with the name, conditional
+        on the entity tags if they are given.
         """
         path = database_path(name)
-        return self._request("GET", path, reply=Database)
+        return self._request(
+            "GET",
+            path,
+            headers=if_none_match_headers(if_none_match),
+            reply=Database,
+        )
 
     def _drop_database_request(self, name: str) -> httpx.Request:
         """
@@ -245,12 +255,20 @@ class BaseClient:
             reply=Collection,
         )
 
-    def _retrieve_collection_request(self, collection_id: str) -> httpx.Request:
+    def _retrieve_collection_request(
+        self, collection_id: str, *, if_none_match: IfNoneMatch | None = None
+    ) -> httpx.Request:
         """
-        Returns a request for the metadata of the collection with the ID or name.
+        Returns a request for the metadata of the collection with the ID or name,
+        conditional on the entity tags if they are given.
         """
         path = self._collection_path(collection_id)
-        return self._request("GET", path, reply=Collection)
+        return self._request(
+            "GET",
+            path,
+            headers=if_none_match_headers(if_none_match),
+            reply=Collection,
+        )
 
     def _update_collection_request(self, collection: Collection) -> httpx.Request:
         """
@@ -656,13 +674,17 @@ class Client(BaseClient):
         request = self._create_database_request(database)
         return read_reply(self._send(request), Database)
 
-    def retrieve_database(self, name: str) -> Database:
+    def retrieve_database(
+        self, name: str, *, if_none_match: IfNoneMatch | None = None
+    ) -> Database:
         """
-        Returns the metadata of the database with the name, in any case. Raises
-        NotFound if there is no such database, or if the name is honu, and
+        Returns the metadata of the database with the name, in any case. If entity
+        tags are given, sends them in If-None-Match and raises NotModified when the
+        database still has one of those versions. Raises NotFound if there is no such
+        database, or if the name is honu, InvalidETag for an invalid entity tag, and
         InvalidRequest without sending a request if the name is empty.
         """
-        request = self._retrieve_database_request(name)
+        request = self._retrieve_database_request(name, if_none_match=if_none_match)
         return read_reply(self._send(request), Database)
 
     def drop_database(self, name: str) -> None:
@@ -691,12 +713,18 @@ class Client(BaseClient):
         request = self._create_collection_request(collection)
         return read_reply(self._send(request), Collection)
 
-    def retrieve_collection(self, collection_id: str) -> Collection:
+    def retrieve_collection(
+        self, collection_id: str, *, if_none_match: IfNoneMatch | None = None
+    ) -> Collection:
         """
-        Returns the metadata of the collection with the ID or name. Raises NotFound if
-        there is no such collection.
+        Returns the metadata of the collection with the ID or name. If entity tags are
+        given, sends them in If-None-Match and raises NotModified when the collection
+        still has one of those versions. Raises NotFound if there is no such
+        collection, and InvalidETag for an invalid entity tag.
         """
-        request = self._retrieve_collection_request(collection_id)
+        request = self._retrieve_collection_request(
+            collection_id, if_none_match=if_none_match
+        )
         return read_reply(self._send(request), Collection)
 
     def update_collection(self, collection: Collection) -> Collection:
@@ -1083,11 +1111,13 @@ class AsyncClient(BaseClient):
         request = self._create_database_request(database)
         return read_reply(await self._send(request), Database)
 
-    async def retrieve_database(self, name: str) -> Database:
+    async def retrieve_database(
+        self, name: str, *, if_none_match: IfNoneMatch | None = None
+    ) -> Database:
         """
         Returns the metadata of a database (see Client.retrieve_database).
         """
-        request = self._retrieve_database_request(name)
+        request = self._retrieve_database_request(name, if_none_match=if_none_match)
         return read_reply(await self._send(request), Database)
 
     async def drop_database(self, name: str) -> None:
@@ -1110,11 +1140,15 @@ class AsyncClient(BaseClient):
         request = self._create_collection_request(collection)
         return read_reply(await self._send(request), Collection)
 
-    async def retrieve_collection(self, collection_id: str) -> Collection:
+    async def retrieve_collection(
+        self, collection_id: str, *, if_none_match: IfNoneMatch | None = None
+    ) -> Collection:
         """
         Returns the metadata of a collection (see Client.retrieve_collection).
         """
-        request = self._retrieve_collection_request(collection_id)
+        request = self._retrieve_collection_request(
+            collection_id, if_none_match=if_none_match
+        )
         return read_reply(await self._send(request), Collection)
 
     async def update_collection(self, collection: Collection) -> Collection:
