@@ -15,7 +15,7 @@ import random
 
 from typing import Any, Self, cast
 from dataclasses import dataclass
-from collections.abc import Mapping, Callable, Iterator
+from collections.abc import Mapping, Callable, Iterable, Iterator
 
 import httpx
 
@@ -26,11 +26,13 @@ from .lani import Encodable as LaniEncodable
 from .lani import FrameReader, decode, marshal, unmarshal
 from .ulid import new_ulid
 from .objects import Object, ObjectState
-from .metadata import Metadata
+from .metadata import Scalar, Metadata
 from .exceptions import (
     JSON,
     LANI,
     Deleted,
+    InvalidETag,
+    NotModified,
     InvalidReply,
     InvalidFormat,
     InvalidRequest,
@@ -43,6 +45,7 @@ from .exceptions import (
 __all__ = [
     "DEFAULT_FORMAT",
     "FORMAT_NAMES",
+    "IfNoneMatch",
     "backoff",
     "build_request",
     "check_reply",
@@ -54,6 +57,7 @@ __all__ = [
     "decode_reply",
     "decode_status",
     "encode_format",
+    "if_none_match_headers",
     "parse_format",
     "read_list",
     "read_reply",
@@ -93,6 +97,10 @@ FORMAT_NAMES = {
     JSON: JSON,
 }
 
+# The entity tags that a conditional retrieve accepts: one version or wildcard, or
+# several of them. A string is an unquoted PID.VID version, or "*".
+type IfNoneMatch = Scalar | str | Iterable[Scalar | str]
+
 
 def user_agent() -> str:
     """
@@ -131,6 +139,34 @@ def parse_format(value: str) -> str:
         raise InvalidFormat(
             f"{InvalidFormat.default_message}: {quoted(value)}"
         ) from None
+
+
+def if_none_match_headers(value: IfNoneMatch | None) -> dict[str, str]:
+    """
+    Returns the If-None-Match header of a conditional retrieve, or no header if the
+    value is None or an empty iterable. A Scalar is quoted as a strong entity tag; a
+    string must be an unquoted PID.VID version, which is quoted the same way, or the
+    wildcard "*". Several tags are sent as a comma-separated list. An invalid string
+    raises InvalidETag before a request is sent.
+    """
+    if value is None:
+        return {}
+
+    tags = [value] if isinstance(value, (Scalar, str)) else list(value)
+    etags: list[str] = []
+    for tag in tags:
+        if isinstance(tag, Scalar):
+            etags.append(tag.etag())
+        elif tag == "*":
+            etags.append(tag)
+        else:
+            try:
+                etags.append(Scalar.parse(tag).etag())
+            except InvalidReply:
+                message = f"{InvalidETag.default_message}: {quoted(tag)}"
+                raise InvalidETag(message) from None
+
+    return {"If-None-Match": ", ".join(etags)} if etags else {}
 
 
 def encode_format(data: object, format: str = DEFAULT_FORMAT) -> str:
@@ -223,10 +259,13 @@ def encode(media_type: str, data: object) -> bytes:
 
 def check_reply(response: httpx.Response) -> None:
     """
-    Raises the APIError for a reply whose status code is not 2xx, with the message and
-    details of the server's error reply (see error_from_reply), and for 410 the
-    tombstone that its headers describe. The body of the reply must have been read.
+    Raises NotModified for a 304 reply to a conditional retrieve, without decoding
+    its empty body. Any other reply whose status code is not 2xx raises its APIError,
+    with the message and details of the server's error reply (see error_from_reply),
+    and for 410 the tombstone that its headers describe. The body must have been read.
     """
+    if response.status_code == 304:
+        raise NotModified()
     if not response.is_success:
         error = error_from_reply(
             response.status_code,

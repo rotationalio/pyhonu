@@ -18,6 +18,7 @@ from honu.exceptions import (
     Deleted,
     APIError,
     NotFound,
+    NotModified,
     AlreadyExists,
     InvalidRequest,
     VersionMismatch,
@@ -689,3 +690,87 @@ async def test_async_restore_version(async_honu: AsyncClient):
 
     with pytest.raises(NotFound):
         await async_honu.restore_version("ducks", oid, Scalar(99, 99))
+
+
+##########################################################################
+## Conditional retrieves
+##########################################################################
+
+
+def test_retrieve_object_if_none_match(honu_client: Client):
+    first = honu_client.create_object("ducks", b"v1", TEXT)
+    oid = object_id(first)
+    v1 = version(first)
+    second = honu_client.update_object("ducks", oid, b"v2", TEXT)
+    v2 = version(second)
+
+    for method in ("retrieve_object", "retrieve_metadata"):
+        with pytest.raises(NotModified):
+            getattr(honu_client, method)("ducks", oid, if_none_match=v2)
+
+    obj = honu_client.retrieve_object("ducks", oid, if_none_match=v1)
+    assert obj.data == b"v2"
+    meta = honu_client.retrieve_metadata("ducks", oid, if_none_match=v1)
+    assert version(meta) == v2
+
+    for scalar in (v1, v2):
+        with pytest.raises(NotModified):
+            honu_client.retrieve_version("ducks", oid, scalar, if_none_match=scalar)
+        with pytest.raises(NotModified):
+            honu_client.retrieve_version_metadata(
+                "ducks", oid, scalar, if_none_match=scalar
+            )
+
+    with pytest.raises(NotFound):
+        honu_client.retrieve_version("ducks", oid, Scalar(99, 99), if_none_match="*")
+    with pytest.raises(NotFound):
+        honu_client.retrieve_version_metadata(
+            "ducks", oid, Scalar(99, 99), if_none_match="*"
+        )
+
+    honu_client.delete_object("ducks", oid)
+    for method in ("retrieve_object", "retrieve_metadata"):
+        with pytest.raises(Deleted):
+            getattr(honu_client, method)("ducks", oid, if_none_match="*")
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_object_if_none_match(async_honu: AsyncClient):
+    first = await async_honu.create_object("ducks", b"v1", TEXT)
+    oid = object_id(first)
+    v1 = version(first)
+    second = await async_honu.update_object("ducks", oid, b"v2", TEXT)
+    v2 = version(second)
+
+    for method in ("retrieve_object", "retrieve_metadata"):
+        with pytest.raises(NotModified):
+            await getattr(async_honu, method)("ducks", oid, if_none_match=v2)
+
+    obj = await async_honu.retrieve_object("ducks", oid, if_none_match=v1)
+    assert obj.data == b"v2"
+    meta = await async_honu.retrieve_metadata("ducks", oid, if_none_match=v1)
+    assert version(meta) == v2
+
+    for scalar in (v1, v2):
+        with pytest.raises(NotModified):
+            await async_honu.retrieve_version(
+                "ducks", oid, scalar, if_none_match=scalar
+            )
+        with pytest.raises(NotModified):
+            await async_honu.retrieve_version_metadata(
+                "ducks", oid, scalar, if_none_match=scalar
+            )
+
+    with pytest.raises(NotFound):
+        await async_honu.retrieve_version(
+            "ducks", oid, Scalar(99, 99), if_none_match="*"
+        )
+    with pytest.raises(NotFound):
+        await async_honu.retrieve_version_metadata(
+            "ducks", oid, Scalar(99, 99), if_none_match="*"
+        )
+
+    await async_honu.delete_object("ducks", oid)
+    for method in ("retrieve_object", "retrieve_metadata"):
+        with pytest.raises(Deleted):
+            await getattr(async_honu, method)("ducks", oid, if_none_match="*")

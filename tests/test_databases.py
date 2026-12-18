@@ -26,6 +26,8 @@ from honu.exceptions import (
     APIError,
     NotFound,
     ErrorDetail,
+    InvalidETag,
+    NotModified,
     InvalidReply,
     AlreadyExists,
     InvalidRequest,
@@ -333,6 +335,73 @@ async def test_async_retrieve_database():
     async with mock_async_client(Replies([reply()])) as client:
         reef = await client.retrieve_database("reef")
     assert reef.name == "reef"
+
+
+def test_retrieve_database_if_none_match():
+    handler = Replies([reply()])
+    with mock_client(handler) as client:
+        reef = client.retrieve_database("reef", if_none_match=Scalar(9, 9))
+
+    assert reef.name == "reef"
+    assert handler.requests[0].headers["If-None-Match"] == '"9.9"'
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_database_if_none_match():
+    handler = Replies([reply()])
+    async with mock_async_client(handler) as client:
+        reef = await client.retrieve_database("reef", if_none_match=Scalar(9, 9))
+
+    assert reef.name == "reef"
+    assert handler.requests[0].headers["If-None-Match"] == '"9.9"'
+
+
+def test_retrieve_database_not_modified():
+    handler = Replies([httpx.Response(304, content=b"not json")])
+    with mock_client(handler) as client, pytest.raises(NotModified):
+        client.retrieve_database("reef", if_none_match="1.1")
+    assert handler.requests[0].headers["If-None-Match"] == '"1.1"'
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_database_not_modified():
+    handler = Replies([httpx.Response(304, content=b"not json")])
+    async with mock_async_client(handler) as client:
+        with pytest.raises(NotModified):
+            await client.retrieve_database("reef", if_none_match="1.1")
+    assert handler.requests[0].headers["If-None-Match"] == '"1.1"'
+
+
+def test_retrieve_database_conditional_not_found():
+    handler = Replies([error(404, NO_DATABASE)()])
+    with mock_client(handler) as client, pytest.raises(NotFound):
+        client.retrieve_database("kelp", if_none_match="*")
+    assert handler.requests[0].headers["If-None-Match"] == "*"
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_database_conditional_not_found():
+    handler = Replies([error(404, NO_DATABASE)()])
+    async with mock_async_client(handler) as client:
+        with pytest.raises(NotFound):
+            await client.retrieve_database("kelp", if_none_match="*")
+    assert handler.requests[0].headers["If-None-Match"] == "*"
+
+
+def test_retrieve_database_invalid_etag():
+    handler = Replies([])
+    with mock_client(handler) as client, pytest.raises(InvalidETag):
+        client.retrieve_database("reef", if_none_match='"1.1"')
+    assert handler.requests == []
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_database_invalid_etag():
+    handler = Replies([])
+    async with mock_async_client(handler) as client:
+        with pytest.raises(InvalidETag):
+            await client.retrieve_database("reef", if_none_match='"1.1"')
+    assert handler.requests == []
 
 
 def test_drop_database():

@@ -9,8 +9,14 @@ from collections.abc import Iterator, AsyncIterator
 import pytest
 
 from honu.client import Client, AsyncClient
-from honu.metadata import Database
-from honu.exceptions import APIError, NotFound, NoDatabase, AlreadyExists
+from honu.metadata import Scalar, Database
+from honu.exceptions import (
+    APIError,
+    NotFound,
+    NoDatabase,
+    NotModified,
+    AlreadyExists,
+)
 
 from .conftest import DATABASE, Replica
 
@@ -177,3 +183,45 @@ async def test_async_database_clients(async_honu: AsyncClient, replica: Replica)
     async with replica.async_client("") as admin:
         with pytest.raises(NoDatabase):
             await admin.create_collection("ducks")
+
+
+##########################################################################
+## Conditional retrieves
+##########################################################################
+
+
+def test_retrieve_database_if_none_match(honu: Client):
+    lagoon = honu.create_database("lagoon")
+    assert lagoon.version is not None
+    current = lagoon.version.scalar
+
+    with pytest.raises(NotModified):
+        honu.retrieve_database("lagoon", if_none_match=current)
+    with pytest.raises(NotModified):
+        honu.retrieve_database("LAGOON", if_none_match=(Scalar(PID, 99), current))
+
+    stale = honu.retrieve_database("lagoon", if_none_match=Scalar(PID, 99))
+    assert stale.id == lagoon.id
+
+    with pytest.raises(NotFound):
+        honu.retrieve_database("kelp", if_none_match="*")
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_database_if_none_match(async_honu: AsyncClient):
+    lagoon = await async_honu.create_database("lagoon")
+    assert lagoon.version is not None
+    current = lagoon.version.scalar
+
+    with pytest.raises(NotModified):
+        await async_honu.retrieve_database("lagoon", if_none_match=current)
+    with pytest.raises(NotModified):
+        await async_honu.retrieve_database(
+            "LAGOON", if_none_match=(Scalar(PID, 99), current)
+        )
+
+    stale = await async_honu.retrieve_database("lagoon", if_none_match=Scalar(PID, 99))
+    assert stale.id == lagoon.id
+
+    with pytest.raises(NotFound):
+        await async_honu.retrieve_database("kelp", if_none_match="*")

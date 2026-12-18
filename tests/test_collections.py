@@ -29,6 +29,8 @@ from honu.exceptions import (
     NotFound,
     InvalidDSN,
     NoDatabase,
+    InvalidETag,
+    NotModified,
     InvalidReply,
     AlreadyExists,
     InvalidRequest,
@@ -38,6 +40,10 @@ COLLECTIONS = Path(__file__).parent / "testdata" / "collections"
 ENDPOINT = "http://localhost:3264"
 DSN = "honu://localhost/reef?tlsmode=disable"
 DUCKS_ID = "5M22SJZQ5TS0P53BPPCJAJ2ER6"
+IDENTIFIERS = [
+    pytest.param("ducks", id="name"),
+    pytest.param(DUCKS_ID, id="id"),
+]
 
 
 def load(name: str) -> Any:  # noqa: ANN401 (any JSON value)
@@ -323,6 +329,77 @@ async def test_async_retrieve_and_update_collection():
     async with mock_async_client(Replies([reply(), reply()])) as client:
         ducks = await client.retrieve_collection("ducks")
         assert await client.update_collection(ducks) == ducks
+
+
+@pytest.mark.parametrize("identifier", IDENTIFIERS)
+def test_retrieve_collection_if_none_match(identifier: str):
+    handler = Replies([reply()])
+    with mock_client(handler) as client:
+        ducks = client.retrieve_collection(identifier, if_none_match=Scalar(9, 9))
+
+    assert ducks.name == "ducks"
+    assert handler.requests[0].headers["If-None-Match"] == '"9.9"'
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("identifier", IDENTIFIERS)
+async def test_async_retrieve_collection_if_none_match(identifier: str):
+    handler = Replies([reply()])
+    async with mock_async_client(handler) as client:
+        ducks = await client.retrieve_collection(identifier, if_none_match=Scalar(9, 9))
+
+    assert ducks.name == "ducks"
+    assert handler.requests[0].headers["If-None-Match"] == '"9.9"'
+
+
+@pytest.mark.parametrize("identifier", IDENTIFIERS)
+def test_retrieve_collection_not_modified(identifier: str):
+    handler = Replies([httpx.Response(304, content=b"not json")])
+    with mock_client(handler) as client, pytest.raises(NotModified):
+        client.retrieve_collection(identifier, if_none_match="1.1")
+    assert handler.requests[0].headers["If-None-Match"] == '"1.1"'
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("identifier", IDENTIFIERS)
+async def test_async_retrieve_collection_not_modified(identifier: str):
+    handler = Replies([httpx.Response(304, content=b"not json")])
+    async with mock_async_client(handler) as client:
+        with pytest.raises(NotModified):
+            await client.retrieve_collection(identifier, if_none_match="1.1")
+    assert handler.requests[0].headers["If-None-Match"] == '"1.1"'
+
+
+def test_retrieve_collection_conditional_not_found():
+    handler = Replies([error(404, NO_COLLECTION)()])
+    with mock_client(handler) as client, pytest.raises(NotFound):
+        client.retrieve_collection("geese", if_none_match="*")
+    assert handler.requests[0].headers["If-None-Match"] == "*"
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_collection_conditional_not_found():
+    handler = Replies([error(404, NO_COLLECTION)()])
+    async with mock_async_client(handler) as client:
+        with pytest.raises(NotFound):
+            await client.retrieve_collection("geese", if_none_match="*")
+    assert handler.requests[0].headers["If-None-Match"] == "*"
+
+
+def test_retrieve_collection_invalid_etag():
+    handler = Replies([])
+    with mock_client(handler) as client, pytest.raises(InvalidETag):
+        client.retrieve_collection("ducks", if_none_match='"1.1"')
+    assert handler.requests == []
+
+
+@pytest.mark.anyio
+async def test_async_retrieve_collection_invalid_etag():
+    handler = Replies([])
+    async with mock_async_client(handler) as client:
+        with pytest.raises(InvalidETag):
+            await client.retrieve_collection("ducks", if_none_match='"1.1"')
+    assert handler.requests == []
 
 
 def test_delete_collection():

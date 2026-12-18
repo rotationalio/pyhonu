@@ -164,6 +164,23 @@ with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
 
 `retrieve_version` raises `honu.NotFound` for a version that was never stored, and `honu.Deleted` for a deleted object. `restore_version` raises `honu.NotFound` for a missing version and `honu.Deleted` for a deleted object.
 
+### Conditional retrieves
+
+A retrieve of one database, collection, object, or version can ask the replica whether it has changed. Pass the version you already hold as `if_none_match` to `retrieve_database`, `retrieve_collection`, `retrieve_object`, `retrieve_metadata`, `retrieve_version`, or `retrieve_version_metadata`. If it still matches, the replica replies `304 Not Modified` and the client raises `honu.NotModified` without decoding a body, so you keep the copy you have:
+
+```python
+meta = client.retrieve_metadata("ducks", object_id)
+
+try:
+    meta = client.retrieve_metadata(
+        "ducks", object_id, if_none_match=meta.version.scalar
+    )
+except honu.NotModified:
+    pass  # The metadata has not changed; keep the copy you already have
+```
+
+The tag can be a `honu.Scalar`, an unquoted version string such as `"1.2"`, or `"*"` to match any existing resource. Pass a list or another iterable for several tags, such as `if_none_match=[Scalar(1, 1), "1.2"]`. A malformed or already quoted tag raises `honu.InvalidETag` before the request is sent. A missing or deleted resource still raises `honu.NotFound` or `honu.Deleted`, whatever the tag is.
+
 ### Formats
 
 The client sends requests and accepts replies in [lani](#lani) by default, as the Go client does. A value that cannot be encoded or decoded in lani is sent or accepted as JSON instead. To use JSON for every request and reply, pass `format="json"`:
@@ -316,7 +333,7 @@ HONU_TLS_CHAIN_PATH=/data/certs/honudb.pem docker compose up -d
 HONU_TLS_CHAIN_PATH=/data/certs/honudb.pem HONU_TLS_VERIFY_CLIENTS=true docker compose up -d
 ```
 
-Running `docker compose up -d` again without the variables switches the replica back to cleartext. Set `HONU_VERSION` to run another HonuDB release, such as `HONU_VERSION=v0.8.0`. Releases before v0.8.0 have no databases, so pyhonu cannot reach their collections.
+Running `docker compose up -d` again without the variables switches the replica back to cleartext. Set `HONU_VERSION` to run another HonuDB release, such as `HONU_VERSION=v0.8.1`. Releases before v0.8.0 have no databases, so pyhonu cannot reach their collections; releases before v0.8.1 do not support conditional retrieves.
 
 ### Run the integration tests
 
