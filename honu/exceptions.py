@@ -154,7 +154,7 @@ class InvalidFormat(ConfigurationError):
     The format of a client is not one that it can send and receive.
     """
 
-    default_message = "format must be lani or json"
+    default_message = "format must be lani, msgpack, or json"
 
 
 class TLSDisabled(ConfigurationError):

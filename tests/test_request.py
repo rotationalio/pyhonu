@@ -12,8 +12,9 @@ import pytest
 
 import honu
 
-from honu.api import StatusReply
+from honu.api import Reply, Decodable, StatusReply
 from honu.lani import marshal, unmarshal
+from honu.msgp import pack, unpack
 from honu.ulid import new_ulid
 from honu.objects import ObjectState
 from honu.request import (
@@ -34,10 +35,11 @@ from honu.request import (
     if_none_match_headers,
 )
 from honu.streams import encode_collection_list
-from honu.metadata import Scalar, Collection
+from honu.metadata import Scalar, Database, Metadata, Collection
 from honu.exceptions import (
     JSON,
     LANI,
+    MSGPACK,
     Deleted,
     APIError,
     NotFound,
@@ -65,15 +67,17 @@ def test_user_agent():
         pytest.param(" json ", JSON, id="json"),
         pytest.param(LANI, LANI, id="lani-media-type"),
         pytest.param(JSON, JSON, id="json-media-type"),
+        pytest.param("MsgPack", MSGPACK, id="msgpack"),
+        pytest.param(MSGPACK, MSGPACK, id="msgpack-media-type"),
     ],
 )
 def test_parse_format(value: str, expected: str):
     assert parse_format(value) == expected
 
 
-@pytest.mark.parametrize("value", ["msgpack", "", "application/msgpack"])
+@pytest.mark.parametrize("value", ["yaml", "", "application/yaml"])
 def test_parse_format_invalid(value: str):
-    with pytest.raises(InvalidFormat, match="format must be lani or json"):
+    with pytest.raises(InvalidFormat, match="format must be lani, msgpack, or json"):
         parse_format(value)
 
 
@@ -130,6 +134,9 @@ def test_if_none_match_headers_invalid(value: IfNoneMatch):
         pytest.param(LANI, {"name": "ducks"}, JSON, id="lani-object"),
         pytest.param(LANI, StatusReply(status="ok"), LANI, id="lani-reply"),
         pytest.param(LANI, None, JSON, id="lani-none"),
+        pytest.param(MSGPACK, {"name": "ducks"}, JSON, id="msgpack-object"),
+        pytest.param(MSGPACK, Collection("ducks"), MSGPACK, id="msgpack-collection"),
+        pytest.param(MSGPACK, Metadata(), JSON, id="msgpack-metadata"),
     ],
 )
 def test_encode_format(format: str, value: object, expected: str):
@@ -143,9 +150,13 @@ def test_encode_format(format: str, value: object, expected: str):
         pytest.param(JSON, None, JSON, id="json-none"),
         pytest.param(LANI, StatusReply, LANI, id="lani-reply"),
         pytest.param(LANI, None, LANI, id="lani-none"),
+        pytest.param(MSGPACK, StatusReply, MSGPACK, id="msgpack-reply"),
+        pytest.param(MSGPACK, Database, MSGPACK, id="msgpack-database"),
+        pytest.param(MSGPACK, Metadata, JSON, id="msgpack-metadata"),
+        pytest.param(MSGPACK, None, MSGPACK, id="msgpack-none"),
     ],
 )
-def test_decode_format(format: str, reply: type[StatusReply] | None, expected: str):
+def test_decode_format(format: str, reply: type[Decodable] | None, expected: str):
     assert decode_format(reply, format) == expected
 
 
@@ -366,7 +377,7 @@ def test_read_reply_not_modified():
 @pytest.mark.parametrize(
     "content_type",
     [
-        pytest.param("application/msgpack", id="msgpack"),
+        pytest.param("application/yaml", id="yaml"),
         pytest.param("text/plain; charset=utf-8", id="text"),
     ],
 )
@@ -612,3 +623,75 @@ def test_check_reply_no_tombstone(headers: dict[str, str]):
     with pytest.raises(Deleted) as info:
         check_reply(reply)
     assert info.value.tombstone is None
+
+
+def msgpack_response(content: bytes, status_code: int = 200) -> httpx.Response:
+    return httpx.Response(
+        status_code, content=content, headers={"Content-Type": MSGPACK}
+    )
+
+
+def test_build_request_with_msgpack_data():
+    collection = Collection(name="ducks", permissions=6)
+    request = build_request(
+        ENDPOINT,
+        "POST",
+        "/v1/db/reef/clct",
+        data=collection,
+        reply=Collection,
+        format=MSGPACK,
+    )
+
+    assert request.headers["Accept"] == MSGPACK
+    assert request.headers["Content-Type"] == MSGPACK
+    assert Collection.from_msgp(unpack(request.content)) == collection
+
+
+def test_decode_msgpack_reply():
+    reply = StatusReply("ok", "1h", "v0.9.0")
+    response = msgpack_response(pack(reply.to_msgp()))
+    assert decode_reply(response, StatusReply) == reply
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        pytest.param([], id="empty"),
+        pytest.param([Database("reef"), Database("lagoon")], id="databases"),
+    ],
+)
+def test_read_msgpack_list(items: list[Database]):
+    response = msgpack_response(pack([item.to_msgp() for item in items]))
+    assert read_list(response, Database) == items
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"", id="empty-body"),
+        pytest.param(pack({"name": "reef"}), id="not-an-array"),
+        pytest.param(pack([None]), id="nil-item"),
+        pytest.param(pack([]) + b"\x00", id="trailing-data"),
+    ],
+)
+def test_read_msgpack_list_invalid(content: bytes):
+    with pytest.raises(InvalidReply):
+        read_list(msgpack_response(content), Database)
+
+
+@pytest.mark.parametrize("read", [read_reply, read_list], ids=["reply", "list"])
+def test_msgpack_without_codec(
+    read: Callable[[httpx.Response, type[Metadata]], object],
+):
+    """
+    Object metadata has no msgpack encoding, so a msgpack reply is not expected.
+    """
+    with pytest.raises(UnexpectedContentType):
+        read(msgpack_response(pack({})), Metadata)
+
+
+def test_msgpack_error_reply():
+    reply = Reply(False, "collection not found")
+    response = msgpack_response(pack(reply.to_msgp()), 404)
+    with pytest.raises(NotFound, match="collection not found"):
+        check_reply(response)

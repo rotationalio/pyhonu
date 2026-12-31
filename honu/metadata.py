@@ -78,6 +78,9 @@ __all__ = [
 ZERO_ULID = "0" * 26
 ULID_LENGTH = 26
 
+# The name that Go gives region 0 in JSON.
+UNKNOWN_REGION = "unknown"
+
 # Go's zero time, which it sends for a time that is not set.
 ZERO_TIME_PREFIX = "0001-01-01T00:00:00"
 
@@ -395,7 +398,7 @@ class Version:
         parent = reader.string("parent")
         return cls(
             scalar=Scalar.parse(reader.string("scalar", required=True)),
-            region=reader.string("region"),
+            region=reader.region("region"),
             parent=Scalar.parse(parent) if parent else None,
             tombstone=reader.boolean("tombstone"),
             destroyed=reader.boolean("destroyed"),
@@ -1037,7 +1040,7 @@ class Collection:
             group=reader.ulid("group"),
             permissions=reader.integer("permissions"),
             acl=reader.objects("acl", AccessControl.from_json),
-            write_regions=reader.strings("write_regions"),
+            write_regions=reader.regions("write_regions"),
             publisher=reader.object("publisher", Publisher.from_json),
             schema=reader.object("schema", SchemaVersion.from_json),
             encryption=reader.object("encryption", Encryption.from_json),
@@ -1057,7 +1060,7 @@ class Collection:
             group=self.group,
             permissions=self.permissions,
             acl=[acl.to_json() for acl in self.acl],
-            write_regions=list(self.write_regions),
+            write_regions=encode_region_names(self.write_regions),
             publisher=self.publisher.to_json() if self.publisher else None,
             schema=self.schema.to_json() if self.schema else None,
             encryption=self.encryption.to_json() if self.encryption else None,
@@ -1194,7 +1197,7 @@ class Database:
             group=reader.ulid("group"),
             permissions=reader.integer("permissions"),
             acl=reader.objects("acl", AccessControl.from_json),
-            write_regions=reader.strings("write_regions"),
+            write_regions=reader.regions("write_regions"),
             encryption=reader.object("encryption", Encryption.from_json),
             compression=reader.object("compression", Compression.from_json),
             flags=reader.integer("flags"),
@@ -1211,7 +1214,7 @@ class Database:
             group=self.group,
             permissions=self.permissions,
             acl=[acl.to_json() for acl in self.acl],
-            write_regions=list(self.write_regions),
+            write_regions=encode_region_names(self.write_regions),
             encryption=self.encryption.to_json() if self.encryption else None,
             compression=self.compression.to_json() if self.compression else None,
             flags=self.flags,
@@ -1327,7 +1330,7 @@ class Metadata:
             group=reader.ulid("group"),
             permissions=reader.integer("permissions"),
             acl=reader.objects("acl", AccessControl.from_json),
-            write_regions=reader.strings("write_regions"),
+            write_regions=reader.regions("write_regions"),
             publisher=reader.object("publisher", Publisher.from_json),
             encryption=reader.object("encryption", Encryption.from_json),
             compression=reader.object("compression", Compression.from_json),
@@ -1382,7 +1385,7 @@ class Metadata:
             group=self.group,
             permissions=self.permissions,
             acl=[acl.to_json() for acl in self.acl],
-            write_regions=list(self.write_regions),
+            write_regions=encode_region_names(self.write_regions),
             publisher=self.publisher.to_json() if self.publisher else None,
             encryption=self.encryption.to_json() if self.encryption else None,
             compression=self.compression.to_json() if self.compression else None,
@@ -1432,6 +1435,15 @@ class Reader:
         if not all(isinstance(value, str) for value in values):
             raise self.error(key, "must be a list of strings")
         return tuple(values)
+
+    def region(self, key: str) -> str:
+        """
+        Returns the name of a region, which is "" for region 0.
+        """
+        return decode_region_name(self.string(key))
+
+    def regions(self, key: str) -> tuple[str, ...]:
+        return tuple(decode_region_name(name) for name in self.strings(key))
 
     def integer(self, key: str) -> int:
         value = self.value(key)
@@ -1639,6 +1651,22 @@ def compact(**fields: object) -> JSONObject:
         for key, value in fields.items()
         if value not in (None, "", 0, False, [], {})
     }
+
+
+def decode_region_name(name: str) -> str:
+    """
+    Returns the name of a region from JSON. Go writes region 0 as "unknown", which
+    is "" here, as it is when it is decoded from lani or msgpack.
+    """
+    return "" if name == UNKNOWN_REGION else name
+
+
+def encode_region_names(names: Iterable[str]) -> list[str]:
+    """
+    Returns a list of region names for JSON, with region 0 as "unknown", since Go
+    rejects an empty name.
+    """
+    return [name or UNKNOWN_REGION for name in names]
 
 
 def encode_time(value: Timestamp | None) -> str | None:

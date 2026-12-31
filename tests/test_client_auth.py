@@ -20,7 +20,7 @@ from honu.api import StreamStatus
 from honu.client import Client, AsyncClient
 from honu.objects import ObjectState
 from honu.streams import encode_object_stream
-from honu.exceptions import JSON, LANI, NotAuthenticated
+from honu.exceptions import JSON, LANI, MSGPACK, NotAuthenticated
 
 DSN = "honu://admin:secret@localhost/reef?tlsmode=disable"
 COLLECTIONS = "/v1/db/reef/clct"
@@ -78,7 +78,9 @@ def kind(request: pytest.FixtureRequest) -> type[AnyClient]:
     return request.param
 
 
-@pytest.mark.parametrize("format", [LANI, JSON], ids=["lani", "json"])
+@pytest.mark.parametrize(
+    "format", [LANI, MSGPACK, JSON], ids=["lani", "msgpack", "json"]
+)
 async def test_token_per_audience(kind: type[AnyClient], format: str):
     replica = AuthReplica()
     client = make_client(kind, replica, format=format)

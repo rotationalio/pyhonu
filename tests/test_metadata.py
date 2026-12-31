@@ -1027,3 +1027,23 @@ def test_lani_list_without_nil_items():
     encoder = Encoder()
     encoder.encode_struct_list([acl, None, acl])
     assert decode_list(Decoder(encoder.getvalue()), AccessControl) == (acl, acl)
+
+
+@pytest.mark.parametrize("kind", [Database, Collection, Metadata])
+def test_unknown_region_json(kind: type[Database | Collection | Metadata]):
+    """
+    Go writes region 0 as "unknown" in JSON and rejects an empty name. It is "" in
+    pyhonu, as it is when it is decoded from lani or msgpack.
+    """
+    data = {
+        "version": {"scalar": "1.1", "region": "unknown"},
+        "write_regions": ["unknown", "lke-us-east-1a"],
+    }
+    value = kind.from_json(data)
+
+    assert value.version is not None and value.version.region == ""
+    assert value.write_regions == ("", "lke-us-east-1a")
+
+    encoded = value.to_json()
+    assert "region" not in encoded["version"]
+    assert encoded["write_regions"] == ["unknown", "lke-us-east-1a"]

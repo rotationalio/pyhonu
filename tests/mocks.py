@@ -17,8 +17,10 @@ import pytest
 from honu.api import AuthenticateReply, AuthenticateRequest
 from honu.auth import audience
 from honu.lani import Timestamp, marshal, unmarshal
+from honu.msgp import pack, unpack
 from honu.exceptions import (
     LANI,
+    MSGPACK,
     APIError,
     NotFound,
     InvalidReply,
@@ -289,6 +291,8 @@ class AuthReplica:
         content = request.content
         if request.headers["Content-Type"] == LANI:
             credentials = unmarshal(content, AuthenticateRequest)
+        elif request.headers["Content-Type"] == MSGPACK:
+            credentials = AuthenticateRequest.from_msgp(unpack(content))
         else:
             credentials = AuthenticateRequest.from_json(json.loads(content))
 
@@ -311,6 +315,12 @@ class AuthReplica:
                 200,
                 content=marshal(AuthenticateReply(token, expires)),
                 headers={"Content-Type": LANI},
+            )
+        if request.headers["Accept"] == MSGPACK:
+            return httpx.Response(
+                200,
+                content=pack(AuthenticateReply(token, expires).to_msgp()),
+                headers={"Content-Type": MSGPACK},
             )
         return httpx.Response(200, json={"token": token, "expires": str(expires)})
 
