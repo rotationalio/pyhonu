@@ -11,9 +11,10 @@ import ssl
 import time
 import asyncio
 import logging
+import threading
 
 from types import TracebackType
-from typing import Any, Self
+from typing import Any, Self, cast
 from urllib.parse import quote
 from collections.abc import (
     Callable,
@@ -35,10 +36,18 @@ from .api import (
     StatusReply,
     StreamStatus,
     RestoreRequest,
+    AuthenticateReply,
+    AuthenticateRequest,
 )
 from .dsn import DSN, TLSMode, parse_dsn, check_database
 from .tls import configure_tls
-from .auth import Credentials, resolve_credentials
+from .auth import (
+    SYSTEM_DATABASE,
+    Token,
+    Credentials,
+    audience,
+    resolve_credentials,
+)
 from .mime import AUTO, detect_mime
 from .ulid import is_ulid
 from .certs import PathLike, CertFiles
@@ -70,6 +79,7 @@ from .transport import PreferTransport, AsyncPreferTransport
 from .exceptions import (
     APIError,
     NotReady,
+    HonuError,
     NoDatabase,
     ClientClosed,
     RequestFailed,
@@ -133,6 +143,8 @@ class BaseClient:
         self.timeout = request_timeout(self.dsn, timeout)
         self.format = parse_format(format)
         self.credentials = resolve_credentials(self.dsn, username, password)
+        # The token of each audience that the client has authenticated for.
+        self._tokens: dict[str, Token] = {}
 
         arguments = CertFiles.from_arguments(
             chain=tls_chain, cert=tls_cert, key=tls_key, ca_cert=tls_ca_cert
@@ -180,6 +192,43 @@ class BaseClient:
         format (see build_request).
         """
         return build_request(self.endpoint, method, path, format=self.format, **kwargs)
+
+    def _audience(self, request: httpx.Request) -> str | None:
+        """
+        Returns the audience of the token that the request is sent with, or None if
+        it is sent without one: the client has no credentials, or the request's path
+        needs no token.
+        """
+        if self.credentials is None:
+            return None
+        return audience(request.url.path)
+
+    def _authenticate_request(self, audience: str) -> httpx.Request:
+        """
+        Returns a request for a token of the audience with the client's credentials.
+        """
+        credentials = cast(Credentials, self.credentials)
+        path = "/v1/authenticate"
+        if audience != SYSTEM_DATABASE:
+            path = f"{database_path(audience)}/authenticate"
+
+        return self._request(
+            "POST",
+            path,
+            data=AuthenticateRequest(credentials.username, credentials.password),
+            reply=AuthenticateReply,
+        )
+
+    def _read_token(self, audience: str, response: httpx.Response) -> Token:
+        """
+        Returns the token of the reply to an authenticate request, and keeps it for
+        the audience. Raises the APIError of a reply that is not 2xx, such as
+        NotAuthenticated for a wrong password.
+        """
+        reply = read_reply(response, AuthenticateReply)
+        token = Token(reply.token, reply.expires)
+        self._tokens[audience] = token
+        return token
 
     def _status_request(self) -> httpx.Request:
         """
@@ -622,6 +671,15 @@ class Client(BaseClient):
     the DSN's, and need no percent-encoding. A client with a username but no
     password, or a password but no username, raises IncompleteCredentials.
 
+    A client with credentials exchanges them for a token the first time it needs one,
+    and sends the token with its requests. The databases have one token, and each
+    database has its own for its collections and objects. A token that expires within
+    a minute is replaced before the next request; a request that the replica rejects
+    with 401 is sent once more with a new token. A wrong username or password raises
+    NotAuthenticated. Credentials are sent in cleartext unless the connection uses
+    TLS, and the default tlsmode, prefer, does not require it: use verify or mutual
+    with credentials.
+
     The format argument is "lani" (the default) or "json", or the media type of
     either, and chooses the format of request and reply bodies. A value that cannot
     be encoded or decoded in the format is sent or accepted as JSON instead.
@@ -672,6 +730,8 @@ class Client(BaseClient):
             timeout=self.timeout,
             transport=transport,
         )
+        # Held while the token of an audience is read or replaced.
+        self._locks: dict[str, threading.Lock] = {}
 
     def status(self) -> StatusReply:
         """
@@ -1054,13 +1114,79 @@ class Client(BaseClient):
 
     def _send(self, request: httpx.Request, stream: bool = False) -> httpx.Response:
         """
-        Sends a request and reads its reply, raising RequestFailed (or RequestTimeout)
-        if httpx cannot, and ClientClosed if the client is closed. If stream is true,
-        the body of the reply is not read, and the caller must close the reply.
+        Sends a request with the token of its audience, if it needs one, and returns
+        the reply. A token that is not fresh is replaced first. If the replica replies
+        401, the token is replaced and the request is sent once more; if it cannot be
+        replaced, the 401 reply is returned.
+
+        Raises the errors of _transmit, and those of _read_token if the client cannot
+        authenticate before the request is sent.
         """
         if self.closed:
             raise ClientClosed()
 
+        audience = self._audience(request)
+        if audience is None:
+            return self._transmit(request, stream)
+
+        token = self._current_token(audience)
+        response = self._transmit(with_token(request, token), stream)
+        if response.status_code != 401:
+            return response
+
+        # Read the reply, so that it can be returned if there is no retry.
+        if stream:
+            try:
+                response.read()
+            except httpx.TransportError as err:
+                response.close()
+                raise RequestFailed.from_error(err) from err
+
+        try:
+            token = self._refresh_token(audience, token)
+        except HonuError as err:
+            log_refresh_failure(audience, err)
+            return response
+
+        response.close()
+        return self._transmit(with_token(request, token), stream)
+
+    def _current_token(self, audience: str) -> Token:
+        """
+        Returns the token of the audience, authenticating if the client does not have
+        a fresh one. Requests that need the same token wait for one authentication.
+        """
+        with self._locks.setdefault(audience, threading.Lock()):
+            token = self._tokens.get(audience)
+            if token is not None and token.fresh():
+                return token
+            return self._authenticate(audience)
+
+    def _refresh_token(self, audience: str, used: Token) -> Token:
+        """
+        Returns a token to replace one that the replica rejected. If another request
+        has replaced it already, that token is returned, so that requests rejected
+        together cause one authentication.
+        """
+        with self._locks.setdefault(audience, threading.Lock()):
+            token = self._tokens.get(audience)
+            if token is not None and token.value != used.value:
+                return token
+            return self._authenticate(audience)
+
+    def _authenticate(self, audience: str) -> Token:
+        """
+        Requests a new token for the audience. The caller holds its lock.
+        """
+        response = self._transmit(self._authenticate_request(audience))
+        return self._read_token(audience, response)
+
+    def _transmit(self, request: httpx.Request, stream: bool = False) -> httpx.Response:
+        """
+        Sends a request and reads its reply, raising RequestFailed (or RequestTimeout)
+        if httpx cannot. If stream is true, the body of the reply is not read, and the
+        caller must close the reply.
+        """
         try:
             return self._http.send(request, stream=stream)
         except httpx.TransportError as err:
@@ -1161,6 +1287,8 @@ class AsyncClient(BaseClient):
             timeout=self.timeout,
             transport=transport,
         )
+        # Held while the token of an audience is read or replaced.
+        self._locks: dict[str, asyncio.Lock] = {}
 
     async def status(self) -> StatusReply:
         """
@@ -1427,11 +1555,70 @@ class AsyncClient(BaseClient):
         self, request: httpx.Request, stream: bool = False
     ) -> httpx.Response:
         """
-        Sends a request and reads its reply (see Client._send).
+        Sends a request with the token of its audience (see Client._send).
         """
         if self.closed:
             raise ClientClosed()
 
+        audience = self._audience(request)
+        if audience is None:
+            return await self._transmit(request, stream)
+
+        token = await self._current_token(audience)
+        response = await self._transmit(with_token(request, token), stream)
+        if response.status_code != 401:
+            return response
+
+        # Read the reply, so that it can be returned if there is no retry.
+        if stream:
+            try:
+                await response.aread()
+            except httpx.TransportError as err:
+                await response.aclose()
+                raise RequestFailed.from_error(err) from err
+
+        try:
+            token = await self._refresh_token(audience, token)
+        except HonuError as err:
+            log_refresh_failure(audience, err)
+            return response
+
+        await response.aclose()
+        return await self._transmit(with_token(request, token), stream)
+
+    async def _current_token(self, audience: str) -> Token:
+        """
+        Returns the token of the audience (see Client._current_token).
+        """
+        async with self._locks.setdefault(audience, asyncio.Lock()):
+            token = self._tokens.get(audience)
+            if token is not None and token.fresh():
+                return token
+            return await self._authenticate(audience)
+
+    async def _refresh_token(self, audience: str, used: Token) -> Token:
+        """
+        Replaces a rejected token (see Client._refresh_token).
+        """
+        async with self._locks.setdefault(audience, asyncio.Lock()):
+            token = self._tokens.get(audience)
+            if token is not None and token.value != used.value:
+                return token
+            return await self._authenticate(audience)
+
+    async def _authenticate(self, audience: str) -> Token:
+        """
+        Requests a new token for the audience. The caller holds its lock.
+        """
+        response = await self._transmit(self._authenticate_request(audience))
+        return self._read_token(audience, response)
+
+    async def _transmit(
+        self, request: httpx.Request, stream: bool = False
+    ) -> httpx.Response:
+        """
+        Sends a request and reads its reply (see Client._transmit).
+        """
         try:
             return await self._http.send(request, stream=stream)
         except httpx.TransportError as err:
@@ -1655,6 +1842,29 @@ async def async_read_stream(
     finally:
         await response.aclose()
     check_stream_status(status)
+
+
+def with_token(request: httpx.Request, token: Token) -> httpx.Request:
+    """
+    Returns a copy of the request that sends the token as its bearer credential.
+    """
+    headers = httpx.Headers(request.headers)
+    headers["Authorization"] = f"Bearer {token.value}"
+    return httpx.Request(
+        request.method,
+        request.url,
+        headers=headers,
+        content=request.content,
+        extensions=dict(request.extensions),
+    )
+
+
+def log_refresh_failure(audience: str, error: HonuError) -> None:
+    """
+    Logs why a token could not be replaced after a 401, since the caller only gets
+    the 401. Neither the password nor a token is logged.
+    """
+    logger.debug("could not replace the token of %r after a 401: %s", audience, error)
 
 
 def build_stream_request(

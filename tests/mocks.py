@@ -4,6 +4,9 @@ Helpers and test cases that the tests of the blocking and the asyncio clients sh
 
 import os
 import ssl
+import json
+import time
+import threading
 
 from pathlib import Path
 from collections.abc import Callable, Iterable
@@ -11,7 +14,11 @@ from collections.abc import Callable, Iterable
 import httpx
 import pytest
 
+from honu.api import AuthenticateReply, AuthenticateRequest
+from honu.auth import audience
+from honu.lani import Timestamp, marshal, unmarshal
 from honu.exceptions import (
+    LANI,
     APIError,
     NotFound,
     InvalidReply,
@@ -220,3 +227,93 @@ def presented(server_end: ssl.SSLObject) -> str | None:
         if ssl.PEM_cert_to_DER_cert(Path(path).read_text()) == der:
             return path
     raise AssertionError("an unknown client certificate")  # pragma: no cover
+
+
+##########################################################################
+## Authentication
+##########################################################################
+
+
+class AuthReplica:
+    """
+    A handler for httpx.MockTransport that issues tokens as a replica does, and only
+    answers requests that send the token of their audience. Its replies to other
+    routes are empty lists, or the reply that replies has for the method and path.
+
+    Tokens last for lifetime seconds. revoke() rejects the tokens issued so far, and
+    rejecting is True to reject every token. If gate is set, it is called before each
+    rejection, so that a test can hold rejected requests until all have arrived.
+    """
+
+    def __init__(self, lifetime: float = 3600, delay: float = 0) -> None:
+        self.username = "admin"
+        self.password = "secret"
+        self.lifetime = lifetime
+        self.delay = delay
+        self.rejecting = False
+        self.gate: Callable[[], object] | None = None
+        self.replies: dict[tuple[str, str], Callable[[], httpx.Response]] = {}
+        self.requests: list[httpx.Request] = []
+        # The audience of each token that was issued, and of those still accepted.
+        self.issued: list[str] = []
+        self.tokens: dict[str, str] = {}
+        self._lock = threading.Lock()
+
+    def revoke(self) -> None:
+        self.tokens.clear()
+
+    @property
+    def paths(self) -> list[str]:
+        return [request.url.path for request in self.requests]
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        path = request.url.path
+        if path.endswith("/authenticate"):
+            time.sleep(self.delay)
+            return self.authenticate(request)
+        if path == "/v1/status":
+            return httpx.Response(200, json=STATUS)
+
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        accepted = scheme == "Bearer" and self.tokens.get(token) == audience(path)
+        if self.rejecting or not accepted:
+            if self.gate is not None:
+                self.gate()
+            return error_reply(401, "a valid bearer token is required")
+
+        reply = self.replies.get((request.method, path))
+        return reply() if reply else httpx.Response(200, json=[])
+
+    def authenticate(self, request: httpx.Request) -> httpx.Response:
+        content = request.content
+        if request.headers["Content-Type"] == LANI:
+            credentials = unmarshal(content, AuthenticateRequest)
+        else:
+            credentials = AuthenticateRequest.from_json(json.loads(content))
+
+        if (credentials.username, credentials.password) != (
+            self.username,
+            self.password,
+        ):
+            return error_reply(401, "invalid username or password")
+
+        parts = request.url.path.split("/")
+        name = parts[3] if len(parts) == 5 else "honu"
+        with self._lock:
+            self.issued.append(name)
+            token = f"token-{len(self.issued)}"
+            self.tokens[token] = name
+
+        expires = Timestamp(time.time_ns() + int(self.lifetime * 1_000_000_000))
+        if request.headers["Accept"] == LANI:
+            return httpx.Response(
+                200,
+                content=marshal(AuthenticateReply(token, expires)),
+                headers={"Content-Type": LANI},
+            )
+        return httpx.Response(200, json={"token": token, "expires": str(expires)})
+
+
+def error_reply(status_code: int, message: str) -> httpx.Response:
+    return httpx.Response(status_code, json={"success": False, "error": message})
