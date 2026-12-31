@@ -113,7 +113,7 @@ class BaseClient:
     # The canonical name of the DSN's database, or "" if the DSN names none.
     database: str
     timeout: float | None
-    # The media type of request and reply bodies: lani or JSON.
+    # The media type of request and reply bodies: lani, msgpack, or JSON.
     format: str
     # The username and password of the client, or None if it has none.
     credentials: Credentials | None
@@ -680,9 +680,10 @@ class Client(BaseClient):
     TLS, and the default tlsmode, prefer, does not require it: use verify or mutual
     with credentials.
 
-    The format argument is "lani" (the default) or "json", or the media type of
-    either, and chooses the format of request and reply bodies. A value that cannot
-    be encoded or decoded in the format is sent or accepted as JSON instead.
+    The format argument is "lani" (the default), "msgpack", or "json", or the media
+    type of one of them, and chooses the format of request and reply bodies. A value
+    that cannot be encoded or decoded in the format, such as object metadata in
+    msgpack, is sent or accepted as JSON instead.
 
     Use the client as a context manager, or call close, to close its connections::
 

@@ -253,7 +253,7 @@ The tag can be a `honu.Scalar`, an unquoted version string such as `"1.2"`, or `
 
 ### Formats
 
-The client sends requests and accepts replies in [lani](#lani) by default, as the Go client does. A value that cannot be encoded or decoded in lani is sent or accepted as JSON instead. To use JSON for every request and reply, pass `format="json"`:
+The client sends requests and accepts replies in [lani](#lani) by default, as the Go client does. The `format` argument chooses msgpack or JSON instead. To use JSON for every request and reply, pass `format="json"`:
 
 ```python
 with honu.Client(
@@ -262,7 +262,9 @@ with honu.Client(
     print(client.status())
 ```
 
-`format` accepts `lani`, `json`, or their media types (`application/honu+lani` and `application/json`), in any case. Object and version streams are always lani, whatever the format, since the replica streams them only in lani.
+`format` accepts `lani`, `msgpack`, `json`, or their media types (`application/honu+lani`, `application/msgpack`, and `application/json`), in any case. A value that cannot be encoded or decoded in the format is sent or accepted as JSON instead. With `format="msgpack"`, databases, collections, and the other replies are msgpack, but object metadata is JSON, since it has no msgpack encoding. Object and version streams are always lani, whatever the format, since the replica streams them only in lani.
+
+The format only chooses how the client talks to the replica. It does not change your documents; to store a document as msgpack, see [Msgpack documents](#msgpack-documents).
 
 ### Lani
 
@@ -439,6 +441,14 @@ Set `HONU_TEST_HOST` to reach the replicas on another host, and `HONU_TEST_CERTS
 
 ```bash
 HONU_LANI_GOLDEN=path/to/golden.zip uv run pytest tests/lani/test_golden.py
+```
+
+### Msgpack golden vectors
+
+`tests/test_msgp_golden.py` checks the msgpack codec of the API and metadata types against golden vectors that Honu will publish at `https://honudb.dev/msgpack/golden.zip`. The test is marked as an expected failure until they are published. To test against a local zip, set `HONU_MSGPACK_GOLDEN` to its path:
+
+```bash
+HONU_MSGPACK_GOLDEN=path/to/golden.zip uv run pytest tests/test_msgp_golden.py
 ```
 
 ### Release

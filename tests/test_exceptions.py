@@ -82,7 +82,7 @@ CONFIGURATION_ERRORS = [
     ),
     pytest.param(
         InvalidFormat,
-        "format must be lani or json",
+        "format must be lani, msgpack, or json",
         id="invalid-format",
     ),
     pytest.param(

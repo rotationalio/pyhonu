@@ -31,7 +31,7 @@ import pytest
 from mocks import INTEGRATION_ENV, integration_enabled
 
 from honu.client import Client, AsyncClient
-from honu.exceptions import JSON, LANI, AlreadyExists
+from honu.exceptions import JSON, LANI, MSGPACK, AlreadyExists
 
 ROOT = Path(__file__).parents[2]
 HOST = os.environ.get("HONU_TEST_HOST", "localhost")
@@ -154,7 +154,7 @@ def database(replicas_ready: None) -> None:
 
 
 # The formats that the integration tests run in, with the names of their test IDs.
-FORMATS = [(LANI, "lani"), (JSON, "json")]
+FORMATS = [(LANI, "lani"), (JSON, "json"), (MSGPACK, "msgpack")]
 
 
 @pytest.fixture(
@@ -167,7 +167,7 @@ FORMATS = [(LANI, "lani"), (JSON, "json")]
 def replica(request: pytest.FixtureRequest) -> Replica:
     """
     Each test replica in turn (cleartext, TLS, and mutual TLS), in each format
-    (lani and JSON).
+    (lani, JSON, and msgpack).
     """
     replica, format = request.param
     return replace(replica, format=format)

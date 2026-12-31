@@ -144,8 +144,8 @@ async def test_format_json():
 
 
 async def test_invalid_format():
-    with pytest.raises(InvalidFormat, match="format must be lani or json"):
-        mock_client(Replies([]), format="msgpack")
+    with pytest.raises(InvalidFormat, match="format must be lani, msgpack, or json"):
+        mock_client(Replies([]), format="yaml")
 
 
 async def test_status_maintenance():

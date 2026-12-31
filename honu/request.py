@@ -6,8 +6,9 @@ pkg/client/client.go and negotiate.go of rotationalio/honu).
 Content negotiation follows the Go client: each request body is sent in the client's
 format if the value can be encoded in it, and each reply is accepted in the client's
 format if its type can be decoded from it, with JSON as the fallback that every value
-supports. The format argument chooses lani (the default) or JSON (see
-DEFAULT_FORMAT).
+supports. The format argument chooses lani (the default), msgpack, or JSON (see
+DEFAULT_FORMAT). Object metadata has no msgpack encoding, so it is JSON when the
+format is msgpack.
 """
 
 import json
@@ -24,12 +25,14 @@ from .dsn import DSN, quoted
 from .lani import Decodable as LaniDecodable
 from .lani import Encodable as LaniEncodable
 from .lani import FrameReader, decode, marshal, unmarshal
+from .msgp import pack, unpack
 from .ulid import new_ulid
 from .objects import Object, ObjectState
 from .metadata import Scalar, Metadata
 from .exceptions import (
     JSON,
     LANI,
+    MSGPACK,
     Deleted,
     InvalidETag,
     NotModified,
@@ -92,8 +95,10 @@ DEFAULT_FORMAT = LANI
 # The formats that the client can send and receive, by name and by media type.
 FORMAT_NAMES = {
     "lani": LANI,
+    "msgpack": MSGPACK,
     "json": JSON,
     LANI: LANI,
+    MSGPACK: MSGPACK,
     JSON: JSON,
 }
 
@@ -129,8 +134,9 @@ def request_timeout(dsn: DSN, timeout: float | None) -> float | None:
 
 def parse_format(value: str) -> str:
     """
-    Returns the media type of a format: "lani" or "json", or the media type itself,
-    ignoring case and surrounding spaces. Raises InvalidFormat for any other value.
+    Returns the media type of a format: "lani", "msgpack", or "json", or the media
+    type itself, ignoring case and surrounding spaces. Raises InvalidFormat for any
+    other value.
     """
     key = value.strip().lower()
     try:
@@ -176,6 +182,8 @@ def encode_format(data: object, format: str = DEFAULT_FORMAT) -> str:
     """
     if format == LANI and hasattr(data, "encode_lani"):
         return LANI
+    if format == MSGPACK and hasattr(data, "to_msgp"):
+        return MSGPACK
     return JSON
 
 
@@ -189,6 +197,8 @@ def decode_format(reply: type | None, format: str = DEFAULT_FORMAT) -> str:
         return format
     if format == LANI and hasattr(reply, "decode_lani"):
         return LANI
+    if format == MSGPACK and hasattr(reply, "from_msgp"):
+        return MSGPACK
     return JSON
 
 
@@ -247,11 +257,13 @@ def build_request(
 
 def encode(media_type: str, data: object) -> bytes:
     """
-    Encodes a value as the body of a request in the media type: a lani frame, or JSON,
-    using the value's to_json if it has one.
+    Encodes a value as the body of a request in the media type: a lani frame,
+    msgpack, or JSON, using the value's to_json if it has one.
     """
     if media_type == LANI:
         return marshal(cast(LaniEncodable, data))
+    if media_type == MSGPACK:
+        return pack(cast(Any, data).to_msgp())
     if hasattr(data, "to_json"):
         data = cast(Any, data).to_json()
     return json.dumps(data, separators=(",", ":")).encode("utf-8")
@@ -338,6 +350,9 @@ def decode_reply[D: Decodable](response: httpx.Response, reply: type[D]) -> D:
             # Every lani decoding error is a LaniError, which is a ValueError.
             raise InvalidReply(f"{InvalidReply.default_message}: {err}") from err
 
+    if format == MSGPACK and hasattr(reply, "from_msgp"):
+        return cast(D, cast(Any, reply).from_msgp(unpack(response.content)))
+
     if format != JSON:
         raise UnexpectedContentType(
             f"{UnexpectedContentType.default_message}: {quoted(content_type)}"
@@ -364,9 +379,9 @@ def read_list[D: Decodable](response: httpx.Response, item: type[D]) -> list[D]:
     """
     Returns a list reply, such as the list of collections, decoded into a list of the
     item type, after raising the APIError of a reply whose status code is not 2xx. As
-    in the Go client, a list is a JSON array in JSON and a sequence of frames in lani,
-    one per item. Raises UnexpectedContentType if the reply is in another format, and
-    InvalidReply if the body cannot be decoded.
+    in the Go client, a list is an array in JSON and msgpack, and a sequence of frames
+    in lani, one per item. Raises UnexpectedContentType if the reply is in another
+    format, and InvalidReply if the body cannot be decoded.
     """
     check_reply(response)
     content_type = response.headers.get("Content-Type", "")
@@ -377,6 +392,8 @@ def read_list[D: Decodable](response: httpx.Response, item: type[D]) -> list[D]:
                 f"{UnexpectedContentType.default_message}: {quoted(content_type)}"
             )
         return decode_lani_list(response.content, item)
+    if format == MSGPACK and hasattr(item, "from_msgp"):
+        return decode_msgp_list(response.content, item)
     if format != JSON:
         raise UnexpectedContentType(
             f"{UnexpectedContentType.default_message}: {quoted(content_type)}"
@@ -400,6 +417,17 @@ def decode_lani_list[D: Decodable](content: bytes, item: type[D]) -> list[D]:
         # Every lani decoding error is a LaniError, which is a ValueError.
         raise InvalidReply(f"{InvalidReply.default_message}: {err}") from err
     return cast(list[D], items)
+
+
+def decode_msgp_list[D: Decodable](content: bytes, item: type[D]) -> list[D]:
+    """
+    Returns the items of a msgpack list reply, an array of the items. Raises
+    InvalidReply if the body is not an array or an item cannot be decoded.
+    """
+    values = unpack(content)
+    if not isinstance(values, list):
+        raise InvalidReply(f"{InvalidReply.default_message}: expected a list")
+    return [cast(D, cast(Any, item).from_msgp(value)) for value in values]
 
 
 @dataclass(frozen=True)

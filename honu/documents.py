@@ -8,8 +8,6 @@ big-endian. It is not the standard msgpack timestamp, extension type -1, so othe
 msgpack libraries need a hook to read it.
 """
 
-import struct
-
 from typing import Any, NamedTuple, cast
 from datetime import UTC, datetime, timedelta
 from dataclasses import fields, is_dataclass
@@ -17,6 +15,7 @@ from dataclasses import fields, is_dataclass
 import msgpack
 
 from .lani import Timestamp
+from .msgp import TIME, TIME_EXTENSION, encode_time, encode_timestamp
 from .objects import Object
 from .exceptions import (
     MSGPACK,
@@ -27,10 +26,6 @@ from .exceptions import (
 )
 
 __all__ = ["MsgpackDocument", "decode_msgpack", "encode_msgpack"]
-
-# The extension type of a time, and the layout of its payload.
-TIME_EXTENSION = 5
-TIME = struct.Struct(">qi")
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -116,7 +111,7 @@ def convert(value: object) -> object:
 
     # Before the dataclasses, since a Timestamp is one.
     if isinstance(value, Timestamp):
-        return encode_time(*divmod(value.nanoseconds, 1_000_000_000))
+        return encode_timestamp(value)
 
     if not isinstance(value, type):
         for name in ("asdict", "_asdict"):
@@ -142,10 +137,6 @@ def convert(value: object) -> object:
         return bytes(memoryview(value))
 
     raise TypeError(f"cannot encode a {type(value).__name__}")
-
-
-def encode_time(seconds: int, nanoseconds: int) -> msgpack.ExtType:
-    return msgpack.ExtType(TIME_EXTENSION, TIME.pack(seconds, nanoseconds))
 
 
 def decode_extension(code: int, data: bytes) -> datetime | msgpack.ExtType:
