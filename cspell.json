@@ -25,6 +25,7 @@
     "dataclasses",
     "élève",
     "español",
+    "healthz",
     "HMAC",
     "honu",
     "honudb",

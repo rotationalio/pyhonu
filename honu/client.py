@@ -38,6 +38,7 @@ from .api import (
 )
 from .dsn import DSN, TLSMode, parse_dsn, check_database
 from .tls import configure_tls
+from .auth import Credentials, resolve_credentials
 from .mime import AUTO, detect_mime
 from .ulid import is_ulid
 from .certs import PathLike, CertFiles
@@ -104,6 +105,8 @@ class BaseClient:
     timeout: float | None
     # The media type of request and reply bodies: lani or JSON.
     format: str
+    # The username and password of the client, or None if it has none.
+    credentials: Credentials | None
     ssl_context: ssl.SSLContext | None
 
     def __init__(
@@ -118,6 +121,8 @@ class BaseClient:
         tls_ca_cert: PathLike | None = None,
         ssl_context: ssl.SSLContext | None = None,
         custom_transport: bool = False,
+        username: str | None = None,
+        password: str | None = None,
     ) -> None:
         if isinstance(dsn, str):
             self.dsn = parse_dsn(dsn)
@@ -127,6 +132,7 @@ class BaseClient:
         self.database = canonical_name(self.dsn.database)
         self.timeout = request_timeout(self.dsn, timeout)
         self.format = parse_format(format)
+        self.credentials = resolve_credentials(self.dsn, username, password)
 
         arguments = CertFiles.from_arguments(
             chain=tls_chain, cert=tls_cert, key=tls_key, ca_cert=tls_ca_cert
@@ -611,6 +617,11 @@ class Client(BaseClient):
     (connecting, sending, and each read of the reply) rather than the whole request,
     so a long stream is not cut off while the server keeps sending it.
 
+    The username and password of the DSN, as in ``honu://user:password@host/reef``,
+    are the client's credentials. The username and password arguments each override
+    the DSN's, and need no percent-encoding. A client with a username but no
+    password, or a password but no username, raises IncompleteCredentials.
+
     The format argument is "lani" (the default) or "json", or the media type of
     either, and chooses the format of request and reply bodies. A value that cannot
     be encoded or decoded in the format is sent or accepted as JSON instead.
@@ -636,6 +647,8 @@ class Client(BaseClient):
         tls_ca_cert: PathLike | None = None,
         ssl_context: ssl.SSLContext | None = None,
         transport: httpx.BaseTransport | None = None,
+        username: str | None = None,
+        password: str | None = None,
     ) -> None:
         super().__init__(
             dsn,
@@ -647,6 +660,8 @@ class Client(BaseClient):
             tls_ca_cert=tls_ca_cert,
             ssl_context=ssl_context,
             custom_transport=transport is not None,
+            username=username,
+            password=password,
         )
         if self.tls_mode is TLSMode.PREFER and self.ssl_context is not None:
             transport = PreferTransport(self.ssl_context)
@@ -1121,6 +1136,8 @@ class AsyncClient(BaseClient):
         tls_ca_cert: PathLike | None = None,
         ssl_context: ssl.SSLContext | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        username: str | None = None,
+        password: str | None = None,
     ) -> None:
         super().__init__(
             dsn,
@@ -1132,6 +1149,8 @@ class AsyncClient(BaseClient):
             tls_ca_cert=tls_ca_cert,
             ssl_context=ssl_context,
             custom_transport=transport is not None,
+            username=username,
+            password=password,
         )
         if self.tls_mode is TLSMode.PREFER and self.ssl_context is not None:
             transport = AsyncPreferTransport(self.ssl_context)

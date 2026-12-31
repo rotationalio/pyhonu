@@ -42,6 +42,8 @@ from honu.exceptions import (
     RequestTimeout,
     VersionMismatch,
     NoCACertificates,
+    NotAuthenticated,
+    PermissionDenied,
     CertificateKeyPair,
     ConfigurationError,
     InvalidCertificate,
@@ -49,6 +51,7 @@ from honu.exceptions import (
     TLSOptionsConflict,
     CertificateConflict,
     MutualTLSCertificate,
+    IncompleteCredentials,
     UnexpectedContentType,
     status_text,
     reply_format,
@@ -117,9 +120,16 @@ CONFIGURATION_ERRORS = [
         "the TLS options cannot be used together",
         id="tls-options-conflict",
     ),
+    pytest.param(
+        IncompleteCredentials,
+        "a username and a password must be given together",
+        id="incomplete-credentials",
+    ),
 ]
 
 API_ERRORS = [
+    pytest.param(NotAuthenticated, 401, "Unauthorized", id="not-authenticated"),
+    pytest.param(PermissionDenied, 403, "Forbidden", id="permission-denied"),
     pytest.param(NotFound, 404, "Not Found", id="not-found"),
     pytest.param(Deleted, 410, "Gone", id="deleted"),
     pytest.param(AlreadyExists, 409, "Conflict", id="already-exists"),
@@ -334,6 +344,8 @@ def test_api_errors(cls: type[APIError], status_code: int, text: str):
         pytest.param(AlreadyExists(), False, id="already-exists"),
         pytest.param(VersionMismatch(), False, id="version-mismatch"),
         pytest.param(ServiceUnavailable(), False, id="service-unavailable"),
+        pytest.param(NotAuthenticated(), False, id="not-authenticated"),
+        pytest.param(PermissionDenied(), False, id="permission-denied"),
     ],
 )
 def test_lookup_errors(err: APIError, lookup: bool):
@@ -477,7 +489,8 @@ FORMATS = [
         pytest.param(412, VersionMismatch, id="412-version-mismatch"),
         pytest.param(503, ServiceUnavailable, id="503-service-unavailable"),
         pytest.param(400, APIError, id="400-api-error"),
-        pytest.param(401, APIError, id="401-api-error"),
+        pytest.param(401, NotAuthenticated, id="401-not-authenticated"),
+        pytest.param(403, PermissionDenied, id="403-permission-denied"),
         pytest.param(500, APIError, id="500-api-error"),
         pytest.param(599, APIError, id="599-api-error"),
     ],
