@@ -52,6 +52,7 @@ from .mime import AUTO, detect_mime
 from .ulid import is_ulid
 from .certs import PathLike, CertFiles
 from .names import canonical_name
+from .indexes import IndexValue, format_value
 from .objects import Object, ObjectState
 from .request import (
     LANI,
@@ -78,6 +79,7 @@ from .metadata import Index, Scalar, Database, Metadata, Collection, SchemaVersi
 from .transport import PreferTransport, AsyncPreferTransport
 from .exceptions import (
     APIError,
+    NotFound,
     NotReady,
     HonuError,
     NoDatabase,
@@ -402,6 +404,32 @@ class BaseClient:
         else:
             path = self._index_path(collection_id, index_id)
         return self._request("POST", f"{path}/reindex")
+
+    def _query_index_request(
+        self,
+        collection_id: str,
+        index_id: str,
+        value: IndexValue | None,
+        prefix: IndexValue | None,
+        start: IndexValue | None,
+        end: IndexValue | None,
+        data: bool,
+    ) -> httpx.Request:
+        """
+        Returns a request for the stream of the objects that match the values in the
+        index, without their documents if data is false. A value that is None is not
+        sent.
+        """
+        matches = {"value": value, "prefix": prefix, "start": start, "end": end}
+        params = {
+            name: format_value(match)
+            for name, match in matches.items()
+            if match is not None
+        }
+        if not data:
+            params["data"] = "false"
+        path = f"{self._index_path(collection_id, index_id)}/obj"
+        return build_stream_request(self.endpoint, path, params)
 
     def _create_object_request(
         self,
@@ -998,6 +1026,66 @@ class Client(BaseClient):
         """
         check_reply(self._send(self._reindex_request(collection_id, index_id)))
 
+    def query_index(
+        self,
+        collection_id: str,
+        index_id: str,
+        *,
+        value: IndexValue | None = None,
+        prefix: IndexValue | None = None,
+        start: IndexValue | None = None,
+        end: IndexValue | None = None,
+        data: bool = True,
+    ) -> "ObjectStream":
+        """
+        Returns an iterator over the objects that match the query in the index with
+        the ID or name of the collection, in index order: by value, then by object ID
+        for objects that share a value::
+
+            for obj in client.query_index("turtles", "length", start=10, end=20):
+                print(obj.metadata.object_id, obj.data)
+
+        Give one kind of match: value for an exact match, prefix for values that
+        begin with it (STRING and BLOB indexes only), or a range of values that are
+        at least start and less than end, where either may be left out. Without a
+        match, every object in the index is returned. A value is a str, bytes, int,
+        float, bool, datetime with a time zone, Timestamp, or UUID, and must suit
+        the type of the indexed field. If data is false, the objects have their
+        metadata but not their documents.
+
+        The iteration is as for list_objects, so stopping early closes the reply. It
+        raises NotFound if there is no such collection or index, and APIError (400)
+        for a value that does not suit the index or more than one kind of match.
+        Raises NoDatabase and InvalidRequest without sending a request, as
+        retrieve_index does, InvalidRequest for a value of another type, and
+        LaniUnrepresentableTime for a datetime without a time zone.
+        """
+        request = self._query_index_request(
+            collection_id, index_id, value, prefix, start, end, data
+        )
+        return ObjectStream(self._open_stream, request)
+
+    def lookup_unique(
+        self, collection_id: str, index_id: str, value: IndexValue
+    ) -> Object:
+        """
+        Returns the object that has the value in the UNIQUE index with the ID or name
+        of the collection. On an index that is not UNIQUE, it returns the first of
+        the objects that have the value, in object ID order.
+
+        Raises NotFound if no live object has the value, and otherwise as query_index
+        does. A value of None raises InvalidRequest.
+        """
+        # query_index leaves out a match that is None, which would match every object.
+        if value is None:
+            message = "a lookup needs a value"
+            raise InvalidRequest(f"{InvalidRequest.default_message}: {message}")
+
+        with self.query_index(collection_id, index_id, value=value) as objects:
+            for obj in objects:
+                return obj
+        raise NotFound("no object has the value in the index")
+
     def create_object(
         self,
         collection_id: str,
@@ -1559,6 +1647,47 @@ class AsyncClient(BaseClient):
         """
         request = self._reindex_request(collection_id, index_id)
         check_reply(await self._send(request))
+
+    def query_index(
+        self,
+        collection_id: str,
+        index_id: str,
+        *,
+        value: IndexValue | None = None,
+        prefix: IndexValue | None = None,
+        start: IndexValue | None = None,
+        end: IndexValue | None = None,
+        data: bool = True,
+    ) -> "AsyncObjectStream":
+        """
+        Returns an async iterator over the objects that match the query in the index
+        (see Client.query_index). The method is not a coroutine: the request is sent
+        when the iteration starts::
+
+            async with client.query_index("turtles", "tag", value="a1") as objects:
+                async for obj in objects:
+                    print(obj.metadata.object_id, obj.data)
+        """
+        request = self._query_index_request(
+            collection_id, index_id, value, prefix, start, end, data
+        )
+        return AsyncObjectStream(self._open_stream, request)
+
+    async def lookup_unique(
+        self, collection_id: str, index_id: str, value: IndexValue
+    ) -> Object:
+        """
+        Returns the object that has the value in the UNIQUE index (see
+        Client.lookup_unique).
+        """
+        if value is None:
+            message = "a lookup needs a value"
+            raise InvalidRequest(f"{InvalidRequest.default_message}: {message}")
+
+        async with self.query_index(collection_id, index_id, value=value) as objects:
+            async for obj in objects:
+                return obj
+        raise NotFound("no object has the value in the index")
 
     async def create_object(
         self,
