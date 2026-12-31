@@ -52,6 +52,7 @@ from .mime import AUTO, detect_mime
 from .ulid import is_ulid
 from .certs import PathLike, CertFiles
 from .names import canonical_name
+from .indexes import IndexValue, format_value
 from .objects import Object, ObjectState
 from .request import (
     LANI,
@@ -74,10 +75,11 @@ from .request import (
     if_none_match_headers,
 )
 from .streams import ObjectStreamReader
-from .metadata import Scalar, Database, Metadata, Collection, SchemaVersion
+from .metadata import Index, Scalar, Database, Metadata, Collection, SchemaVersion
 from .transport import PreferTransport, AsyncPreferTransport
 from .exceptions import (
     APIError,
+    NotFound,
     NotReady,
     HonuError,
     NoDatabase,
@@ -353,6 +355,82 @@ class BaseClient:
             params={"operation": "drop"},
         )
 
+    def _list_indexes_request(self, collection_id: str) -> httpx.Request:
+        """
+        Returns a request for the indexes of the collection.
+        """
+        path = self._indexes_path(collection_id)
+        return self._request("GET", path, reply=Index)
+
+    def _create_index_request(self, collection_id: str, index: Index) -> httpx.Request:
+        """
+        Returns a request that adds an index to the collection.
+        """
+        path = self._indexes_path(collection_id)
+        return self._request("POST", path, data=index, reply=Index)
+
+    def _retrieve_index_request(
+        self, collection_id: str, index_id: str
+    ) -> httpx.Request:
+        """
+        Returns a request for the index with the ID or name.
+        """
+        path = self._index_path(collection_id, index_id)
+        return self._request("GET", path, reply=Index)
+
+    def _update_index_request(self, collection_id: str, index: Index) -> httpx.Request:
+        """
+        Returns a request that updates an index, identified by its ID if it is set
+        and by its name otherwise. Raises InvalidRequest if it has neither.
+        """
+        path = self._index_path(collection_id, index.id or index.name)
+        return self._request("PUT", path, data=index, reply=Index)
+
+    def _delete_index_request(self, collection_id: str, index_id: str) -> httpx.Request:
+        """
+        Returns a request that drops the index with the ID or name.
+        """
+        return self._request("DELETE", self._index_path(collection_id, index_id))
+
+    def _reindex_request(
+        self, collection_id: str, index_id: str | None
+    ) -> httpx.Request:
+        """
+        Returns a request that rebuilds the index with the ID or name, or every index
+        of the collection if it is None.
+        """
+        if index_id is None:
+            path = self._indexes_path(collection_id)
+        else:
+            path = self._index_path(collection_id, index_id)
+        return self._request("POST", f"{path}/reindex")
+
+    def _query_index_request(
+        self,
+        collection_id: str,
+        index_id: str,
+        value: IndexValue | None,
+        prefix: IndexValue | None,
+        start: IndexValue | None,
+        end: IndexValue | None,
+        data: bool,
+    ) -> httpx.Request:
+        """
+        Returns a request for the stream of the objects that match the values in the
+        index, without their documents if data is false. A value that is None is not
+        sent.
+        """
+        matches = {"value": value, "prefix": prefix, "start": start, "end": end}
+        params = {
+            name: format_value(match)
+            for name, match in matches.items()
+            if match is not None
+        }
+        if not data:
+            params["data"] = "false"
+        path = f"{self._index_path(collection_id, index_id)}/obj"
+        return build_stream_request(self.endpoint, path, params)
+
     def _create_object_request(
         self,
         collection_id: str,
@@ -572,6 +650,25 @@ class BaseClient:
             message = "the collection needs an ID or a name"
             raise InvalidRequest(f"{InvalidRequest.default_message}: {message}")
         return f"{path}/{quote(collection_id, safe='')}"
+
+    def _indexes_path(self, collection_id: str) -> str:
+        """
+        Returns the path of the indexes of the collection with the ID or name, such
+        as /v1/db/reef/clct/ducks/idx (see _collection_path).
+        """
+        return f"{self._collection_path(collection_id)}/idx"
+
+    def _index_path(self, collection_id: str, index_id: str) -> str:
+        """
+        Returns the path of the index with the ID or name in the collection with the
+        ID or name, escaped. Raises NoDatabase and InvalidRequest as _collection_path
+        does, and InvalidRequest if the index ID or name is empty.
+        """
+        path = self._indexes_path(collection_id)
+        if not index_id:
+            message = "the index needs an ID or a name"
+            raise InvalidRequest(f"{InvalidRequest.default_message}: {message}")
+        return f"{path}/{quote(index_id, safe='')}"
 
     def _objects_path(self, collection_id: str) -> str:
         """
@@ -859,6 +956,135 @@ class Client(BaseClient):
         Raises NotFound if there is no such collection.
         """
         check_reply(self._send(self._delete_collection_request(collection_id)))
+
+    def list_indexes(self, collection_id: str) -> list[Index]:
+        """
+        Returns the indexes of the collection with the ID or name. Raises NotFound if
+        there is no such collection.
+        """
+        request = self._list_indexes_request(collection_id)
+        return read_list(self._send(request), Index)
+
+    def create_index(self, collection_id: str, index: Index) -> Index:
+        """
+        Adds an index to the collection with the ID or name, and returns it with the
+        ID that the replica derived from the collection and the index name::
+
+            tags = honu.Index(
+                "tag", honu.IndexType.UNIQUE, honu.Field("tag", honu.FieldType.STRING)
+            )
+            tags = client.create_index("ducks", tags)
+
+        The index must not have an ID. The replica fills it from the objects that the
+        collection already holds. If an object cannot be indexed, such as a second
+        object with the same value in a UNIQUE index, the index is not created.
+
+        Raises AlreadyExists for such a duplicate value, an APIError (400) for an
+        index name that is taken or an index with an ID, and NotFound if there is no
+        such collection.
+        """
+        request = self._create_index_request(collection_id, index)
+        return read_reply(self._send(request), Index)
+
+    def retrieve_index(self, collection_id: str, index_id: str) -> Index:
+        """
+        Returns the index with the ID or name. Raises NotFound if there is no such
+        collection or index.
+        """
+        request = self._retrieve_index_request(collection_id, index_id)
+        return read_reply(self._send(request), Index)
+
+    def update_index(self, collection_id: str, index: Index) -> Index:
+        """
+        Checks an update to an index, identified by its ID if it is set and by its
+        name otherwise, and returns the index as the replica stores it.
+
+        The ID, name, type, field, and ref of an index cannot be changed, so the
+        replica rejects an index that differs from the stored one with an APIError
+        (400) whose details list each attribute that differs. Attributes that are not
+        set are not compared. Raises NotFound if there is no such collection or
+        index, and InvalidRequest if the index has no ID or name.
+        """
+        request = self._update_index_request(collection_id, index)
+        return read_reply(self._send(request), Index)
+
+    def delete_index(self, collection_id: str, index_id: str) -> None:
+        """
+        Drops the index with the ID or name, deleting its entries. Raises NotFound if
+        there is no such collection or index.
+        """
+        check_reply(self._send(self._delete_index_request(collection_id, index_id)))
+
+    def reindex(self, collection_id: str, index_id: str | None = None) -> None:
+        """
+        Rebuilds the index with the ID or name from the stored documents, or every
+        index of the collection if no index is given. It is for repairing lost or
+        corrupted index entries. Writes to every collection of the database wait
+        until the rebuild finishes.
+
+        Raises NotFound if there is no such collection or index.
+        """
+        check_reply(self._send(self._reindex_request(collection_id, index_id)))
+
+    def query_index(
+        self,
+        collection_id: str,
+        index_id: str,
+        *,
+        value: IndexValue | None = None,
+        prefix: IndexValue | None = None,
+        start: IndexValue | None = None,
+        end: IndexValue | None = None,
+        data: bool = True,
+    ) -> "ObjectStream":
+        """
+        Returns an iterator over the objects that match the query in the index with
+        the ID or name of the collection, in index order: by value, then by object ID
+        for objects that share a value::
+
+            for obj in client.query_index("turtles", "length", start=10, end=20):
+                print(obj.metadata.object_id, obj.data)
+
+        Give one kind of match: value for an exact match, prefix for values that
+        begin with it (STRING and BLOB indexes only), or a range of values that are
+        at least start and less than end, where either may be left out. Without a
+        match, every object in the index is returned. A value is a str, bytes, int,
+        float, bool, datetime with a time zone, Timestamp, or UUID, and must suit
+        the type of the indexed field. If data is false, the objects have their
+        metadata but not their documents.
+
+        The iteration is as for list_objects, so stopping early closes the reply. It
+        raises NotFound if there is no such collection or index, and APIError (400)
+        for a value that does not suit the index or more than one kind of match.
+        Raises NoDatabase and InvalidRequest without sending a request, as
+        retrieve_index does, InvalidRequest for a value of another type, and
+        LaniUnrepresentableTime for a datetime without a time zone.
+        """
+        request = self._query_index_request(
+            collection_id, index_id, value, prefix, start, end, data
+        )
+        return ObjectStream(self._open_stream, request)
+
+    def lookup_unique(
+        self, collection_id: str, index_id: str, value: IndexValue
+    ) -> Object:
+        """
+        Returns the object that has the value in the UNIQUE index with the ID or name
+        of the collection. On an index that is not UNIQUE, it returns the first of
+        the objects that have the value, in object ID order.
+
+        Raises NotFound if no live object has the value, and otherwise as query_index
+        does. A value of None raises InvalidRequest.
+        """
+        # query_index leaves out a match that is None, which would match every object.
+        if value is None:
+            message = "a lookup needs a value"
+            raise InvalidRequest(f"{InvalidRequest.default_message}: {message}")
+
+        with self.query_index(collection_id, index_id, value=value) as objects:
+            for obj in objects:
+                return obj
+        raise NotFound("no object has the value in the index")
 
     def create_object(
         self,
@@ -1379,6 +1605,89 @@ class AsyncClient(BaseClient):
         """
         request = self._delete_collection_request(collection_id)
         check_reply(await self._send(request))
+
+    async def list_indexes(self, collection_id: str) -> list[Index]:
+        """
+        Returns the indexes of a collection (see Client.list_indexes).
+        """
+        request = self._list_indexes_request(collection_id)
+        return read_list(await self._send(request), Index)
+
+    async def create_index(self, collection_id: str, index: Index) -> Index:
+        """
+        Adds an index to a collection (see Client.create_index).
+        """
+        request = self._create_index_request(collection_id, index)
+        return read_reply(await self._send(request), Index)
+
+    async def retrieve_index(self, collection_id: str, index_id: str) -> Index:
+        """
+        Returns an index (see Client.retrieve_index).
+        """
+        request = self._retrieve_index_request(collection_id, index_id)
+        return read_reply(await self._send(request), Index)
+
+    async def update_index(self, collection_id: str, index: Index) -> Index:
+        """
+        Checks an update to an index (see Client.update_index).
+        """
+        request = self._update_index_request(collection_id, index)
+        return read_reply(await self._send(request), Index)
+
+    async def delete_index(self, collection_id: str, index_id: str) -> None:
+        """
+        Drops an index (see Client.delete_index).
+        """
+        request = self._delete_index_request(collection_id, index_id)
+        check_reply(await self._send(request))
+
+    async def reindex(self, collection_id: str, index_id: str | None = None) -> None:
+        """
+        Rebuilds one index or every index (see Client.reindex).
+        """
+        request = self._reindex_request(collection_id, index_id)
+        check_reply(await self._send(request))
+
+    def query_index(
+        self,
+        collection_id: str,
+        index_id: str,
+        *,
+        value: IndexValue | None = None,
+        prefix: IndexValue | None = None,
+        start: IndexValue | None = None,
+        end: IndexValue | None = None,
+        data: bool = True,
+    ) -> "AsyncObjectStream":
+        """
+        Returns an async iterator over the objects that match the query in the index
+        (see Client.query_index). The method is not a coroutine: the request is sent
+        when the iteration starts::
+
+            async with client.query_index("turtles", "tag", value="a1") as objects:
+                async for obj in objects:
+                    print(obj.metadata.object_id, obj.data)
+        """
+        request = self._query_index_request(
+            collection_id, index_id, value, prefix, start, end, data
+        )
+        return AsyncObjectStream(self._open_stream, request)
+
+    async def lookup_unique(
+        self, collection_id: str, index_id: str, value: IndexValue
+    ) -> Object:
+        """
+        Returns the object that has the value in the UNIQUE index (see
+        Client.lookup_unique).
+        """
+        if value is None:
+            message = "a lookup needs a value"
+            raise InvalidRequest(f"{InvalidRequest.default_message}: {message}")
+
+        async with self.query_index(collection_id, index_id, value=value) as objects:
+            async for obj in objects:
+                return obj
+        raise NotFound("no object has the value in the index")
 
     async def create_object(
         self,
