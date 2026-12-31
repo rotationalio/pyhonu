@@ -24,6 +24,19 @@ from honu.api import (
     AuthenticateRequest,
 )
 from honu.msgp import pack, unpack
+from honu.metadata import (
+    Field,
+    Index,
+    Scalar,
+    Version,
+    Database,
+    Publisher,
+    Collection,
+    Encryption,
+    Compression,
+    AccessControl,
+    SchemaVersion,
+)
 from honu.exceptions import ErrorDetail
 
 GOLDEN_URL = "https://honudb.dev/msgpack/golden.zip"
@@ -31,6 +44,17 @@ GOLDEN_ENV = "HONU_MSGPACK_GOLDEN"
 
 # How to parse the JSON of each type's vectors into the model it is encoded from.
 TYPES: dict[str, Callable[[Any], Any]] = {
+    "Scalar": Scalar.parse,
+    "Version": Version.from_json,
+    "SchemaVersion": SchemaVersion.from_json,
+    "AccessControl": AccessControl.from_json,
+    "Publisher": Publisher.from_json,
+    "Encryption": Encryption.from_json,
+    "Compression": Compression.from_json,
+    "Field": Field.from_json,
+    "Index": Index.from_json,
+    "Collection": Collection.from_json,
+    "Database": Database.from_json,
     "DetailError": lambda value: ErrorDetail(**value),
     "Reply": Reply.from_json,
     "StatusReply": StatusReply.from_json,
@@ -57,9 +81,9 @@ def test_golden_types(golden: list[Vector], subtests: pytest.Subtests):
     Each type vector is the encoding of the model parsed from its JSON, and decodes
     to the same model.
     """
-    vectors = [vector for vector in golden if vector.type in TYPES]
-    assert vectors
-    for vector in vectors:
+    assert golden
+    assert {vector.type for vector in golden} <= TYPES.keys()
+    for vector in golden:
         with subtests.test(vector.name, description=vector.description):
             parse = TYPES[vector.type]
             value = parse(vector.value)

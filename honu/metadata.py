@@ -3,8 +3,10 @@ The metadata types of a Honu replica, as defined in pkg/metadata of rotationalio
 databases, collections, objects, and the types they are made of.
 
 Each type decodes itself from the JSON of a reply with ``from_json`` and encodes itself
-for a request with ``to_json``. The types are frozen dataclasses; use
-``dataclasses.replace`` to change a field, for example before updating a collection::
+for a request with ``to_json``. The types that Go can encode in msgpack, all but
+Metadata, also have ``to_msgp`` and ``from_msgp`` (see honu.msgp). The types are
+frozen dataclasses; use ``dataclasses.replace`` to change a field, for example before
+updating a collection::
 
     collection = client.retrieve_collection("ducks")
     client.update_collection(dataclasses.replace(collection, permissions=6))
@@ -41,6 +43,8 @@ from .api import (
     HEADER_OBJECT_ID,
 )
 from .lani import Decoder, Encoder, Decodable, Timestamp
+from .msgp import Signed, encode_timestamp
+from .ulid import ulid_to_bytes, ulid_from_bytes
 from .regions import region_code, region_name
 from .exceptions import InvalidReply
 from .lani.exceptions import (
@@ -240,6 +244,21 @@ def lani_codes(cls: type[LaniEnum]) -> dict[str, int]:
     return {member.value: code for code, member in enumerate(cls)}
 
 
+def msgp_ulid(value: str | None) -> bytes:
+    """
+    Returns the 16 bytes of a ULID that may not be set; an unset ULID is the zero
+    ULID.
+    """
+    return ulid_to_bytes(value or ZERO_ULID)
+
+
+def msgp_time(value: Timestamp | None) -> object:
+    """
+    Returns a time that Go leaves out of its map when it is not set.
+    """
+    return None if value is None else encode_timestamp(value)
+
+
 ##########################################################################
 ## Versions
 ##########################################################################
@@ -285,6 +304,14 @@ class Scalar:
             raise invalid(f'an ETag must be a quoted "pid.vid", not {value!r}')
         return cls.parse(value[1:-1])
 
+    def to_msgp(self) -> dict[str, Any]:
+        return {"pid": self.pid, "vid": self.vid}
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        reader = MsgpReader(data, "scalar")
+        return cls(pid=reader.integer("pid"), vid=reader.integer("vid"))
+
     def encode_lani(self, encoder: Encoder) -> None:
         """
         Encodes the scalar in lani: the PID as a uint32, then the VID as a uint64.
@@ -314,6 +341,30 @@ class Version:
     tombstone: bool = False
     destroyed: bool = False
     created: Timestamp | None = None
+
+    def to_msgp(self) -> dict[str, Any]:
+        return {
+            "scalar": self.scalar.to_msgp(),
+            "region": region_code(self.region),
+            **compact(
+                parent=self.parent.to_msgp() if self.parent else None,
+                tombstone=self.tombstone,
+                destroyed=self.destroyed,
+                created=msgp_time(self.created),
+            ),
+        }
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        reader = MsgpReader(data, "version")
+        return cls(
+            scalar=Scalar.from_msgp(reader.value("scalar", required=True)),
+            region=reader.region("region"),
+            parent=reader.object("parent", Scalar.from_msgp),
+            tombstone=reader.boolean("tombstone"),
+            destroyed=reader.boolean("destroyed"),
+            created=reader.time("created"),
+        )
 
     def encode_lani(self, encoder: Encoder) -> None:
         """
@@ -376,6 +427,20 @@ class AccessControl:
     client_id: str | None = None
     permissions: int = 0
 
+    def to_msgp(self) -> dict[str, Any]:
+        return {
+            "client_id": msgp_ulid(self.client_id),
+            "permissions": self.permissions,
+        }
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        reader = MsgpReader(data, "acl")
+        return cls(
+            client_id=reader.ulid("client_id"),
+            permissions=reader.integer("permissions"),
+        )
+
     def encode_lani(self, encoder: Encoder) -> None:
         encode_ulid(encoder, self.client_id)
         encoder.encode_uint8(self.permissions)
@@ -407,6 +472,24 @@ class Publisher:
     client_id: str | None = None
     ipaddr: str = ""
     user_agent: str = ""
+
+    def to_msgp(self) -> dict[str, Any]:
+        return {
+            "publisher_id": msgp_ulid(self.publisher_id),
+            "client_id": msgp_ulid(self.client_id),
+            "ipaddr": encode_ip(self.ipaddr),
+            **compact(user_agent=self.user_agent),
+        }
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        reader = MsgpReader(data, "publisher")
+        return cls(
+            publisher_id=reader.ulid("publisher_id"),
+            client_id=reader.ulid("client_id"),
+            ipaddr=reader.ip("ipaddr"),
+            user_agent=reader.string("user_agent"),
+        )
 
     def encode_lani(self, encoder: Encoder) -> None:
         """
@@ -480,6 +563,13 @@ class SchemaVersion:
         major, minor, patch = (int(number) for number in match.groups())
         return cls(name=name, major=major, minor=minor, patch=patch)
 
+    def to_msgp(self) -> dict[str, Any]:
+        return self.to_json()
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        return cls.from_json(data)
+
     def encode_lani(self, encoder: Encoder) -> None:
         encoder.encode_string(self.name)
         encoder.encode_uint32(self.major)
@@ -529,6 +619,44 @@ class Encryption:
     signature: bytes = b""
     sealing_algorithm: EncryptionAlgorithm | None = None
     signature_algorithm: EncryptionAlgorithm | None = None
+
+    def to_msgp(self) -> dict[str, Any]:
+        """
+        Returns the encryption as a msgpack map. An algorithm that is PLAINTEXT is
+        left out, except for the encryption algorithm, which is always written.
+        """
+        sealing = self.sealing_algorithm
+        signature = self.signature_algorithm
+        return {
+            **compact(
+                public_key_id=self.public_key_id,
+                encryption_key=self.encryption_key or None,
+                hmac_secret=self.hmac_secret or None,
+                signature=self.signature or None,
+                sealing_algorithm=sealing.code if sealing else 0,
+            ),
+            "encryption_algorithm": self.encryption_algorithm.code,
+            **compact(signature_algorithm=signature.code if signature else 0),
+        }
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        reader = MsgpReader(data, "encryption")
+        return cls(
+            encryption_algorithm=reader.code(
+                "encryption_algorithm", EncryptionAlgorithm
+            ),
+            public_key_id=reader.string("public_key_id"),
+            encryption_key=reader.blob("encryption_key"),
+            hmac_secret=reader.blob("hmac_secret"),
+            signature=reader.blob("signature"),
+            sealing_algorithm=reader.optional_code(
+                "sealing_algorithm", EncryptionAlgorithm
+            ),
+            signature_algorithm=reader.optional_code(
+                "signature_algorithm", EncryptionAlgorithm
+            ),
+        )
 
     def encode_lani(self, encoder: Encoder) -> None:
         """
@@ -598,6 +726,21 @@ class Compression:
     algorithm: CompressionAlgorithm = CompressionAlgorithm.NONE
     level: int = 0
 
+    def to_msgp(self) -> dict[str, Any]:
+        # The level is an int64 in Go.
+        return {
+            "algorithm": self.algorithm.code,
+            **compact(level=Signed(self.level)),
+        }
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        reader = MsgpReader(data, "compression")
+        return cls(
+            algorithm=reader.code("algorithm", CompressionAlgorithm),
+            level=reader.integer("level"),
+        )
+
     def encode_lani(self, encoder: Encoder) -> None:
         encode_enum(encoder, self.algorithm)
         encoder.encode_int64(self.level)
@@ -639,6 +782,22 @@ class Field:
     name: str
     type: FieldType = FieldType.UNKNOWN
     collection: str | None = None
+
+    def to_msgp(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "type": self.type.code,
+            "collection": msgp_ulid(self.collection),
+        }
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        reader = MsgpReader(data, "field")
+        return cls(
+            name=reader.string("name"),
+            type=reader.code("type", FieldType),
+            collection=reader.ulid("collection"),
+        )
 
     def encode_lani(self, encoder: Encoder) -> None:
         encoder.encode_string(self.name)
@@ -682,6 +841,26 @@ class Index:
     field: Field | None = None
     ref: Field | None = None
     id: str | None = None
+
+    def to_msgp(self) -> dict[str, Any]:
+        return {
+            "id": msgp_ulid(self.id),
+            "name": self.name,
+            "type": self.type.code,
+            "field": self.field.to_msgp() if self.field else None,
+            "ref": self.ref.to_msgp() if self.ref else None,
+        }
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        reader = MsgpReader(data, "index")
+        return cls(
+            name=reader.string("name"),
+            type=reader.code("type", IndexType),
+            field=reader.object("field", Field.from_msgp),
+            ref=reader.object("ref", Field.from_msgp),
+            id=reader.ulid("id"),
+        )
 
     def encode_lani(self, encoder: Encoder) -> None:
         encode_ulid(encoder, self.id)
@@ -759,6 +938,50 @@ class Collection:
 
     def __str__(self) -> str:
         return self.name or self.id or ""
+
+    def to_msgp(self) -> dict[str, Any]:
+        return {
+            "id": msgp_ulid(self.id),
+            "name": self.name,
+            "version": self.version.to_msgp() if self.version else None,
+            "owner": msgp_ulid(self.owner),
+            "group": msgp_ulid(self.group),
+            **compact(
+                permissions=self.permissions,
+                acl=[acl.to_msgp() for acl in self.acl],
+                write_regions=[region_code(name) for name in self.write_regions],
+                publisher=self.publisher.to_msgp() if self.publisher else None,
+                schema=self.schema.to_msgp() if self.schema else None,
+                encryption=self.encryption.to_msgp() if self.encryption else None,
+                compression=self.compression.to_msgp() if self.compression else None,
+                flags=self.flags,
+                indexes=[index.to_msgp() for index in self.indexes],
+                created=msgp_time(self.created),
+                modified=msgp_time(self.modified),
+            ),
+        }
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        reader = MsgpReader(data, "collection")
+        return cls(
+            name=reader.string("name"),
+            id=reader.ulid("id"),
+            version=reader.object("version", Version.from_msgp),
+            owner=reader.ulid("owner"),
+            group=reader.ulid("group"),
+            permissions=reader.integer("permissions"),
+            acl=reader.objects("acl", AccessControl.from_msgp),
+            write_regions=reader.regions("write_regions"),
+            publisher=reader.object("publisher", Publisher.from_msgp),
+            schema=reader.object("schema", SchemaVersion.from_msgp),
+            encryption=reader.object("encryption", Encryption.from_msgp),
+            compression=reader.object("compression", Compression.from_msgp),
+            flags=reader.integer("flags"),
+            indexes=reader.objects("indexes", Index.from_msgp),
+            created=reader.time("created"),
+            modified=reader.time("modified"),
+        )
 
     def encode_lani(self, encoder: Encoder) -> None:
         """
@@ -884,6 +1107,44 @@ class Database:
 
     def __str__(self) -> str:
         return self.name or self.id or ""
+
+    def to_msgp(self) -> dict[str, Any]:
+        return {
+            "id": msgp_ulid(self.id),
+            "name": self.name,
+            "version": self.version.to_msgp() if self.version else None,
+            "owner": msgp_ulid(self.owner),
+            "group": msgp_ulid(self.group),
+            **compact(
+                permissions=self.permissions,
+                acl=[acl.to_msgp() for acl in self.acl],
+                write_regions=[region_code(name) for name in self.write_regions],
+                encryption=self.encryption.to_msgp() if self.encryption else None,
+                compression=self.compression.to_msgp() if self.compression else None,
+                flags=self.flags,
+                created=msgp_time(self.created),
+                modified=msgp_time(self.modified),
+            ),
+        }
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        reader = MsgpReader(data, "database")
+        return cls(
+            name=reader.string("name"),
+            id=reader.ulid("id"),
+            version=reader.object("version", Version.from_msgp),
+            owner=reader.ulid("owner"),
+            group=reader.ulid("group"),
+            permissions=reader.integer("permissions"),
+            acl=reader.objects("acl", AccessControl.from_msgp),
+            write_regions=reader.regions("write_regions"),
+            encryption=reader.object("encryption", Encryption.from_msgp),
+            compression=reader.object("compression", Compression.from_msgp),
+            flags=reader.integer("flags"),
+            created=reader.time("created"),
+            modified=reader.time("modified"),
+        )
 
     def encode_lani(self, encoder: Encoder) -> None:
         """
@@ -1253,8 +1514,9 @@ class Reader:
 
 class MsgpReader(Reader):
     """
-    Reads the fields of a map decoded from msgpack by honu.msgp.unpack, in which a
-    time is already a Timestamp, or None for Go's zero time.
+    Reads the fields of a map decoded from msgpack by honu.msgp.unpack, in which
+    times are already Timestamps (None for Go's zero time), and ULIDs, regions,
+    enumerations, and byte slices are in their binary forms.
     """
 
     def time(self, key: str) -> Timestamp | None:
@@ -1262,6 +1524,55 @@ class MsgpReader(Reader):
         if value is not None and not isinstance(value, Timestamp):
             raise self.error(key, "must be a time")
         return value
+
+    def blob(self, key: str) -> bytes:
+        value = self.value(key)
+        if value is None:
+            return b""
+        if not isinstance(value, bytes):
+            raise self.error(key, "must be binary")
+        return value
+
+    def ulid(self, key: str) -> str | None:
+        value = self.blob(key)
+        if not value:
+            return None
+        if len(value) != 16:
+            raise self.error(key, "must be a ULID of 16 bytes")
+        ulid = ulid_from_bytes(value)
+        return None if ulid == ZERO_ULID else ulid
+
+    def ip(self, key: str) -> str:
+        try:
+            return decode_ip(self.blob(key))
+        except LaniInvalidIPAddress as err:
+            raise self.error(key, "must be an IP address of 4 or 16 bytes") from err
+
+    def region(self, key: str) -> str:
+        return region_name(self.integer(key))
+
+    def regions(self, key: str) -> tuple[str, ...]:
+        values = self.array(key)
+        if not all(type(value) is int for value in values):
+            raise self.error(key, "must be a list of region codes")
+        return tuple(region_name(value) for value in values)
+
+    def code[E: LaniEnum](self, key: str, cls: type[E]) -> E:
+        """
+        Returns the member of an enumeration with the code in the field, which is 0
+        if the field is missing.
+        """
+        try:
+            return cls.from_code(self.integer(key))
+        except LaniUnknownCode as err:
+            raise self.error(key, "is not a known value") from err
+
+    def optional_code[E: LaniEnum](self, key: str, cls: type[E]) -> E | None:
+        return self.code(key, cls) if self.integer(key) else None
+
+    def objects[T](self, key: str, cls: Callable[[Any], T]) -> tuple[T, ...]:
+        # Go writes a nil item as nil, which is left out, as it is in lani.
+        return tuple(cls(value) for value in self.array(key) if value is not None)
 
 
 class HeaderReader:
