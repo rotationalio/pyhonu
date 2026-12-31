@@ -164,6 +164,37 @@ with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
 
 `retrieve_version` raises `honu.NotFound` for a version that was never stored, and `honu.Deleted` for a deleted object. `restore_version` raises `honu.NotFound` for a missing version and `honu.Deleted` for a deleted object.
 
+### Msgpack documents
+
+Msgpack is a space efficient binary encoding of JSON data that can be indexed on Honu and is generally a better choice for database storage than raw JSON. `honu.encode_msgpack` returns the document and its MIME type, which you can pass straight to `create_object` or `update_object`. `honu.decode_msgpack` decodes the document of a retrieved or listed object:
+
+```python
+from datetime import UTC, datetime
+from dataclasses import dataclass
+
+
+@dataclass
+class Duck:
+    name: str
+    banded: datetime
+
+
+duck = Duck("mallard", datetime(2026, 4, 12, 7, 30, tzinfo=UTC))
+
+with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
+    meta = client.create_object("ducks", *honu.encode_msgpack(duck))
+    obj = client.retrieve_object("ducks", meta.object_id)
+
+    fields = honu.decode_msgpack(obj)  # {"name": "mallard", "banded": datetime(...)}
+    assert Duck(**fields) == duck
+```
+
+Dicts, lists, strings, bytes, numbers, booleans, `None`, and datetimes can be encoded. So can dataclasses, named tuples, and objects with an `asdict` or `_asdict` method, which are stored as maps. Decoding returns a `dict` for a map and a `list` for an array, so rebuild your own types yourself. The map keys are your field names: for a Go program to read them, the `msg` tags of its struct must match.
+
+**Timestamps are msgpack extension type 5**, the type that the Go client's [msgp](https://github.com/tinylib/msgp) library writes: int64 seconds since the Unix epoch and int32 nanoseconds, big-endian. It is not the standard msgpack timestamp (type -1), so other msgpack libraries need a hook to read it. `decode_msgpack` reads both types. A datetime must have a time zone, and is decoded in UTC. A datetime holds only microseconds, so finer nanoseconds written by Go are dropped.
+
+`encode_msgpack` raises `honu.UnencodableDocument` for a value it cannot encode. `decode_msgpack` raises `honu.NotMsgpack` if the object's MIME type is not `application/msgpack`, `honu.InvalidMsgpack` if the document cannot be decoded, and its subclass `honu.MsgpackTrailingData` if there is data after the value.
+
 ### Conditional retrieves
 
 A retrieve of one database, collection, object, or version can ask the replica whether it has changed. Pass the version you already hold as `if_none_match` to `retrieve_database`, `retrieve_collection`, `retrieve_object`, `retrieve_metadata`, `retrieve_version`, or `retrieve_version_metadata`. If it still matches, the replica replies `304 Not Modified` and the client raises `honu.NotModified` without decoding a body, so you keep the copy you have:
