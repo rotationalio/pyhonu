@@ -6,7 +6,16 @@ from typing import Any
 
 import pytest
 
-from honu.api import Reply, CountReply, StatusReply, StreamStatus, RestoreRequest
+from honu.api import (
+    Reply,
+    CountReply,
+    StatusReply,
+    StreamStatus,
+    RestoreRequest,
+    AuthenticateReply,
+    AuthenticateRequest,
+)
+from honu.lani import Timestamp, marshal, unmarshal
 from honu.exceptions import ErrorDetail, InvalidReply
 
 
@@ -190,3 +199,69 @@ def test_stream_status(data: dict[str, Any], expected: StreamStatus, complete: b
 def test_stream_status_invalid(data: object, message: str):
     with pytest.raises(InvalidReply, match=message):
         StreamStatus.from_json(data)
+
+
+def test_authenticate_request():
+    data = {"username": "ada", "password": "lovelace analytical engine"}
+    request = AuthenticateRequest.from_json(data)
+    assert request == AuthenticateRequest("ada", "lovelace analytical engine")
+    assert request.to_json() == data
+    assert unmarshal(marshal(request), AuthenticateRequest) == request
+    assert repr(request) == "AuthenticateRequest(username='ada')"
+
+
+@pytest.mark.parametrize(
+    "data,message",
+    [
+        pytest.param([], "authentication request must be an object", id="array"),
+        pytest.param({"password": "p"}, "username is required", id="no-username"),
+        pytest.param({"username": "ada"}, "password is required", id="no-password"),
+        pytest.param(
+            {"username": "ada", "password": 1},
+            "password must be a string",
+            id="password-number",
+        ),
+    ],
+)
+def test_authenticate_request_invalid(data: object, message: str):
+    with pytest.raises(InvalidReply, match=message):
+        AuthenticateRequest.from_json(data)
+
+
+@pytest.mark.parametrize(
+    "data,expires",
+    [
+        pytest.param(
+            {"token": "a.b.c", "expires": "2025-10-31T18:21:32Z"},
+            Timestamp.parse("2025-10-31T18:21:32Z"),
+            id="expires",
+        ),
+        pytest.param(
+            {"token": "a.b.c", "expires": "0001-01-01T00:00:00Z"}, None, id="zero-time"
+        ),
+        pytest.param({"token": "a.b.c"}, None, id="no-expires"),
+    ],
+)
+def test_authenticate_reply(data: dict[str, Any], expires: Timestamp | None):
+    reply = AuthenticateReply.from_json(data)
+    assert reply == AuthenticateReply("a.b.c", expires)
+    assert unmarshal(marshal(reply), AuthenticateReply) == reply
+    assert "a.b.c" not in repr(reply)
+
+
+@pytest.mark.parametrize(
+    "data,message",
+    [
+        pytest.param(None, "authentication reply must be an object", id="null"),
+        pytest.param({}, "token is required", id="no-token"),
+        pytest.param({"token": 1}, "token must be a string", id="token-number"),
+        pytest.param(
+            {"token": "a.b.c", "expires": "soon"},
+            "expires must be an RFC 3339 time",
+            id="bad-time",
+        ),
+    ],
+)
+def test_authenticate_reply_invalid(data: object, message: str):
+    with pytest.raises(InvalidReply, match=message):
+        AuthenticateReply.from_json(data)

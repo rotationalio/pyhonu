@@ -11,8 +11,9 @@ means. The port defaults to 3264, the default port of the Honu server.
 
 The path names the database, which must be a valid name (see honu.names), as in
 honu://localhost/reef. The DSN keeps the database as it is written; names are
-case-insensitive. The username and password are parsed and kept, but are not used
-until the client authenticates with the database.
+case-insensitive. The username and password are the client's credentials, which it
+exchanges for tokens (see honu.client.Client); both must be given, or neither.
+Percent-encode reserved characters in them, such as @ as %40, : as %3A, and / as %2F.
 
 The tlsmode option configures TLS (see TLSMode) and defaults to prefer. The timeout
 option, a duration such as 30s, limits the time of each request; by default there is

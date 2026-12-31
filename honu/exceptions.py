@@ -48,6 +48,9 @@ __all__ = [
     "InvalidRequest",
     "InvalidTimeout",
     "InvalidTLSMode",
+    "IncompleteCredentials",
+    "NotAuthenticated",
+    "PermissionDenied",
     "MsgpackTrailingData",
     "MutualTLSCertificate",
     "NameCharacter",
@@ -118,6 +121,14 @@ class UnknownDriver(InvalidDSN):
     """
 
     default_message = "the dsn specifies a driver that the client does not support"
+
+
+class IncompleteCredentials(ConfigurationError):
+    """
+    A username was given without a password, or a password without a username.
+    """
+
+    default_message = "a username and a password must be given together"
 
 
 class InvalidTLSMode(ConfigurationError):
@@ -468,6 +479,23 @@ class APIError(HonuError):
         return f"[{self.status_code}] {self.message}"
 
 
+class NotAuthenticated(APIError):
+    """
+    The replica did not accept the request's credentials: the username or password is
+    wrong, or the request has no valid token.
+    """
+
+    status_code = 401
+
+
+class PermissionDenied(APIError):
+    """
+    The credentials are valid, but do not permit the request.
+    """
+
+    status_code = 403
+
+
 class NotFound(APIError, LookupError):
     """
     The resource does not exist (404).
@@ -545,7 +573,15 @@ def status_text(status_code: int) -> str:
 # The API errors that have their own class, by status code.
 STATUS_ERRORS: dict[int, type[APIError]] = {
     cls.status_code: cls
-    for cls in (NotFound, Deleted, AlreadyExists, VersionMismatch, ServiceUnavailable)
+    for cls in (
+        NotAuthenticated,
+        PermissionDenied,
+        NotFound,
+        Deleted,
+        AlreadyExists,
+        VersionMismatch,
+        ServiceUnavailable,
+    )
     if cls.status_code is not None
 }
 

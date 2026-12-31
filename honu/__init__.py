@@ -5,7 +5,15 @@ replication to maintain consistency across multiple replicas. The HonuDB is inte
 to store documents and vectors for AI/ML workloads.
 """
 
-from .api import Reply, CountReply, StatusReply, StreamStatus, RestoreRequest
+from .api import (
+    Reply,
+    CountReply,
+    StatusReply,
+    StreamStatus,
+    RestoreRequest,
+    AuthenticateReply,
+    AuthenticateRequest,
+)
 from .dsn import DSN, TLSMode, parse_dsn
 from .lani import Timestamp
 from .mime import detect_mime
@@ -60,6 +68,8 @@ from .exceptions import (
     RequestTimeout,
     VersionMismatch,
     NoCACertificates,
+    NotAuthenticated,
+    PermissionDenied,
     CertificateKeyPair,
     ConfigurationError,
     InvalidCertificate,
@@ -69,6 +79,7 @@ from .exceptions import (
     MsgpackTrailingData,
     UnencodableDocument,
     MutualTLSCertificate,
+    IncompleteCredentials,
     UnexpectedContentType,
 )
 from .lani.exceptions import (
@@ -95,6 +106,8 @@ __all__ = [
     "APIError",
     "AsyncClient",
     "AsyncObjectStream",
+    "AuthenticateReply",
+    "AuthenticateRequest",
     "CertificateConflict",
     "CertificateKeyPair",
     "Client",
@@ -117,6 +130,7 @@ __all__ = [
     "Index",
     "IndexType",
     "InvalidCertificate",
+    "IncompleteCredentials",
     "InvalidDSN",
     "InvalidETag",
     "InvalidFormat",
@@ -145,6 +159,7 @@ __all__ = [
     "NameDigitStart",
     "NoCACertificates",
     "NoDatabase",
+    "NotAuthenticated",
     "NotFound",
     "NotModified",
     "NotMsgpack",
@@ -152,6 +167,7 @@ __all__ = [
     "Object",
     "ObjectState",
     "ObjectStream",
+    "PermissionDenied",
     "Publisher",
     "Reply",
     "RequestFailed",

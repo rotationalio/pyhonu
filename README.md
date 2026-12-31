@@ -15,7 +15,7 @@ The path names the database whose collections the client uses, such as `reef` in
 ```python
 import honu
 
-with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
+with honu.Client("honu://admin:honudb@localhost/reef?tlsmode=disable") as client:
     # Wait up to 5 minutes for the replica to be ready, then check its status
     client.wait_for_ready()
     print(client.status())
@@ -24,17 +24,56 @@ with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
 `honu.AsyncClient` has the same methods for asyncio code:
 
 ```python
-async with honu.AsyncClient("honu://localhost/reef?tlsmode=disable") as client:
+async with honu.AsyncClient(
+    "honu://admin:honudb@localhost/reef?tlsmode=disable"
+) as client:
     await client.wait_for_ready()
     print(await client.status())
 ```
+
+### Authentication
+
+A replica requires a user for every request except its status. Give the client a username and password in the DSN, or as arguments:
+
+```python
+# In the DSN, with reserved characters percent-encoded (the password is "p@ss/word")
+client = honu.Client("honu://admin:p%40ss%2Fword@db.example.com/reef?tlsmode=verify")
+
+# As arguments, which need no encoding
+client = honu.Client(
+    "honu://db.example.com/reef?tlsmode=verify",
+    username="admin",
+    password="p@ss/word",
+)
+```
+
+Each argument overrides the matching part of the DSN. A username without a password, or a password without a username, raises `honu.IncompleteCredentials`. The examples here use `admin` and `honudb`, the admin user of the [local replica](#run-a-local-honudb).
+
+**Use `tlsmode=verify` or `tlsmode=mutual` with credentials.** They are the only modes that guarantee your password and tokens are secure:
+
+| `tlsmode` | What can read the password and tokens |
+| --- | --- |
+| `disable` | Anyone on the network, since they are sent in cleartext. |
+| `prefer` (the default) | Anyone on the network if the replica has no TLS or an attacker makes it look that way. An attacker who impersonates the replica. |
+| `require` | An attacker who impersonates the replica, since its certificate is not verified. |
+| `verify`, `mutual` | Only the replica. |
+
+A client certificate does not replace a username and password: a `mutual` client needs both.
+
+The client exchanges the username and password for a token the first time it needs one. Listing and managing databases uses one token, and each database has its own for its collections and objects. The client replaces a token a minute before it expires, and if the replica rejects a request with 401, it gets a new token and sends the request once more.
+
+| Error | When |
+| --- | --- |
+| `honu.NotAuthenticated` | The username or password is wrong, or the client has none. |
+| `honu.PermissionDenied` | The replica does not permit the request. |
+| `honu.ServiceUnavailable` | The replica is busy with other authentication requests; try again. |
 
 ### Databases
 
 A replica holds databases, and each database holds its own collections. A new replica has no databases, so create one before you use collections. Any client can list, create, retrieve, and drop databases, whether or not its DSN names one:
 
 ```python
-with honu.Client("honu://localhost?tlsmode=disable") as client:
+with honu.Client("honu://admin:honudb@localhost?tlsmode=disable") as client:
     reef = client.create_database("reef")
     print(reef.id, reef.version)
 
@@ -56,7 +95,7 @@ Creating a database that exists raises `honu.AlreadyExists`, and a database that
 A collection holds objects, and is named by its unique name or by the ID the replica gives it. The client lists, creates, retrieves, updates, and drops the collections of its DSN's database; a client whose DSN names no database raises `honu.NoDatabase` instead:
 
 ```python
-with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
+with honu.Client("honu://admin:honudb@localhost/reef?tlsmode=disable") as client:
     ducks = client.create_collection("ducks")
     print(ducks.id, ducks.version)
 
@@ -80,7 +119,7 @@ Collections are frozen dataclasses: to change one, make a new one with `dataclas
 An object is a document stored in a collection, as bytes, with its MIME type. Every write makes a new version of the object, and each version has metadata: the object's ID, the version, the MIME type, and the schema, owner, and group, if they are set.
 
 ```python
-with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
+with honu.Client("honu://admin:honudb@localhost/reef?tlsmode=disable") as client:
     # Store a document; the replica assigns the object's ID and first version
     meta = client.create_object("ducks", b'{"name": "Mallard"}')
     print(meta.object_id, meta.version.scalar, meta.mime)  # ... 1.1 application/json
@@ -119,7 +158,7 @@ Object IDs are ULIDs, such as `01KCDH9B8XQ0A1N7V5JZQ2R3T0`, and the client raise
 `list_objects` returns the latest version of each object in a collection, in order of object ID. `list_versions` returns every version of an object, newest first, including its tombstone. Both read the replica's stream as it arrives, without pagination, so a long list is never held in memory at once:
 
 ```python
-with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
+with honu.Client("honu://admin:honudb@localhost/reef?tlsmode=disable") as client:
     for obj in client.list_objects("ducks"):
         print(obj.metadata.object_id, obj.data)
 
@@ -149,7 +188,7 @@ Every write to an object creates a new version. `retrieve_version` reads a speci
 ```python
 from honu.metadata import Scalar
 
-with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
+with honu.Client("honu://admin:honudb@localhost/reef?tlsmode=disable") as client:
     meta = client.create_object("ducks", b"v1")
     client.update_object("ducks", meta.object_id, b"v2")
 
@@ -181,7 +220,7 @@ class Duck:
 
 duck = Duck("mallard", datetime(2026, 4, 12, 7, 30, tzinfo=UTC))
 
-with honu.Client("honu://localhost/reef?tlsmode=disable") as client:
+with honu.Client("honu://admin:honudb@localhost/reef?tlsmode=disable") as client:
     meta = client.create_object("ducks", *honu.encode_msgpack(duck))
     obj = client.retrieve_object("ducks", meta.object_id)
 
@@ -217,7 +256,9 @@ The tag can be a `honu.Scalar`, an unquoted version string such as `"1.2"`, or `
 The client sends requests and accepts replies in [lani](#lani) by default, as the Go client does. A value that cannot be encoded or decoded in lani is sent or accepted as JSON instead. To use JSON for every request and reply, pass `format="json"`:
 
 ```python
-with honu.Client("honu://localhost/reef?tlsmode=disable", format="json") as client:
+with honu.Client(
+    "honu://admin:honudb@localhost/reef?tlsmode=disable", format="json"
+) as client:
     print(client.status())
 ```
 
@@ -251,7 +292,7 @@ Timestamp.from_datetime(datetime.now(UTC))
 
 `Encoder.encode_time` also takes a `datetime` with a time zone or an `int` of nanoseconds, and `Decoder.decode_time` returns a `Timestamp`.
 
-The metadata types (`Metadata`, `Collection`, `Database`, `Version`, and the types they hold) and the API replies (`Reply`, `StatusReply`, `CountReply`, `RestoreRequest`, `StreamStatus`) all encode and decode with `marshal` and `unmarshal`. A region is written as its numeric code; a code this client does not know decodes as its digits, such as `"9999"`.
+The metadata types (`Metadata`, `Collection`, `Database`, `Version`, and the types they hold) and the API replies (`Reply`, `StatusReply`, `CountReply`, `RestoreRequest`, `StreamStatus`) and the authentication types (`AuthenticateRequest`, `AuthenticateReply`) all encode and decode with `marshal` and `unmarshal`. A region is written as its numeric code; a code this client does not know decodes as its digits, such as `"9999"`.
 
 An `Object` encodes in the stored object format: the storage version (1), the document, and the metadata. A tombstone stores an empty document. `honu.streams` reads the bodies that hold many values, as their chunks arrive:
 
@@ -334,8 +375,10 @@ uv build
 
 `docker-compose.yaml` runs a HonuDB replica on `localhost:3264` for development. Its image is the HonuDB release that this version of pyhonu targets. The replica keeps its databases in `tmp/honudb/data`, which git ignores; delete that folder to start over with no databases. A new replica has no databases, so create one (see [Databases](#databases)) before you use collections.
 
+A replica with no users creates an admin user, `admin` with the password `honudb`. Set `HONU_AUTH_ADMIN_USERNAME` and `HONU_AUTH_ADMIN_PASSWORD` to choose others before the replica first starts; they do not change a user that exists. These are for development only.
+
 ```bash
-# Start the replica in cleartext (connect with honu://localhost?tlsmode=disable)
+# Start the replica in cleartext (connect with honu://admin:honudb@localhost?tlsmode=disable)
 docker compose up -d
 
 # Follow its logs, and stop it
@@ -357,18 +400,18 @@ The replica's certificate is valid for `localhost`, `127.0.0.1`, and `::1`. Run 
 ```bash
 scripts/devcerts.sh
 
-# Serve TLS (connect with honu://localhost?tlsmode=verify&tlscacert=tmp/honudb/certs/ca.pem)
+# Serve TLS (connect with honu://admin:honudb@localhost?tlsmode=verify&tlscacert=tmp/honudb/certs/ca.pem)
 HONU_TLS_CHAIN_PATH=/data/certs/honudb.pem docker compose up -d
 
-# Serve mutual TLS (connect with honu://localhost?tlsmode=mutual&tlschain=tmp/honudb/certs/client.pem)
+# Serve mutual TLS (connect with honu://admin:honudb@localhost?tlsmode=mutual&tlschain=tmp/honudb/certs/client.pem)
 HONU_TLS_CHAIN_PATH=/data/certs/honudb.pem HONU_TLS_VERIFY_CLIENTS=true docker compose up -d
 ```
 
-Running `docker compose up -d` again without the variables switches the replica back to cleartext. Set `HONU_VERSION` to run another HonuDB release, such as `HONU_VERSION=v0.8.1`. Releases before v0.8.0 have no databases, so pyhonu cannot reach their collections; releases before v0.8.1 do not support conditional retrieves.
+Running `docker compose up -d` again without the variables switches the replica back to cleartext. Set `HONU_VERSION` to run another HonuDB release, such as `HONU_VERSION=v0.8.1`. Releases before v0.9.0 have no authentication, so use them without a username and password; releases before v0.8.0 have no databases, so pyhonu cannot reach their collections; releases before v0.8.1 do not support conditional retrieves.
 
 ### Run the integration tests
 
-The integration tests in `tests/integration` run both clients against real HonuDB replicas, one for each TLS mode. `uv run pytest` skips them unless `HONU_INTEGRATION=1` is set. The `integration` profile of docker compose starts the replicas, which keep their data in memory and use the certificates of `scripts/devcerts.sh`. The tests create the `pyhonutest` database on each replica and use it:
+The integration tests in `tests/integration` run both clients against real HonuDB replicas, one for each TLS mode. `uv run pytest` skips them unless `HONU_INTEGRATION=1` is set. The `integration` profile of docker compose starts the replicas, which keep their data in memory and use the certificates of `scripts/devcerts.sh`. The tests authenticate as the admin user that `docker-compose.yaml` sets on each replica, and create the `pyhonutest` database there:
 
 | Replica | Port | Connect with |
 | --- | --- | --- |
