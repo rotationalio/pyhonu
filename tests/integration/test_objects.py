@@ -4,6 +4,8 @@ the object tests of the Go client (pkg/client/objects_test.go), and add the MIME
 types that the client detects and the tombstones of deleted objects.
 """
 
+from datetime import UTC, datetime
+from dataclasses import asdict, dataclass
 from collections.abc import Iterator, AsyncIterator
 
 import pytest
@@ -774,3 +776,40 @@ async def test_async_retrieve_object_if_none_match(async_honu: AsyncClient):
     for method in ("retrieve_object", "retrieve_metadata"):
         with pytest.raises(Deleted):
             await getattr(async_honu, method)("ducks", oid, if_none_match="*")
+
+
+##########################################################################
+## Msgpack Documents
+##########################################################################
+
+
+@dataclass
+class Duck:
+    name: str
+    banded: datetime
+
+
+MALLARD = Duck("mallard", datetime(2026, 4, 12, 7, 30, tzinfo=UTC))
+
+
+def test_msgpack_document(honu_client: Client):
+    created = honu_client.create_object("ducks", *honu.encode_msgpack(MALLARD))
+    assert created.mime == "application/msgpack"
+
+    retrieved = honu_client.retrieve_object("ducks", object_id(created))
+    assert honu.decode_msgpack(retrieved) == asdict(MALLARD)
+
+    listed = list(honu_client.list_objects("ducks"))
+    assert [honu.decode_msgpack(obj) for obj in listed] == [asdict(MALLARD)]
+
+
+@pytest.mark.anyio
+async def test_async_msgpack_document(async_honu: AsyncClient):
+    created = await async_honu.create_object("ducks", *honu.encode_msgpack(MALLARD))
+    assert created.mime == "application/msgpack"
+
+    retrieved = await async_honu.retrieve_object("ducks", object_id(created))
+    assert honu.decode_msgpack(retrieved) == asdict(MALLARD)
+
+    listed = [obj async for obj in async_honu.list_objects("ducks")]
+    assert [honu.decode_msgpack(obj) for obj in listed] == [asdict(MALLARD)]

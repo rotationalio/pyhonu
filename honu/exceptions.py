@@ -42,11 +42,13 @@ __all__ = [
     "InvalidDSN",
     "InvalidETag",
     "InvalidFormat",
+    "InvalidMsgpack",
     "InvalidName",
     "InvalidReply",
     "InvalidRequest",
     "InvalidTimeout",
     "InvalidTLSMode",
+    "MsgpackTrailingData",
     "MutualTLSCertificate",
     "NameCharacter",
     "NameDigitStart",
@@ -54,12 +56,14 @@ __all__ = [
     "NoDatabase",
     "NotFound",
     "NotModified",
+    "NotMsgpack",
     "NotReady",
     "RequestFailed",
     "RequestTimeout",
     "ServiceUnavailable",
     "TLSDisabled",
     "TLSOptionsConflict",
+    "UnencodableDocument",
     "UnexpectedContentType",
     "UnknownDriver",
     "VersionMismatch",
@@ -369,6 +373,44 @@ class UnexpectedContentType(InvalidReply):
     default_message = (
         "the server replied with a content type that cannot be decoded into the reply"
     )
+
+
+##########################################################################
+## Document Errors
+##########################################################################
+
+
+class UnencodableDocument(HonuError, ValueError):
+    """
+    A value cannot be encoded as a msgpack document, such as one of an unsupported
+    type or a datetime without a time zone.
+    """
+
+    default_message = "could not encode the document as msgpack"
+
+
+class NotMsgpack(HonuError, ValueError):
+    """
+    The MIME type of an object is not msgpack, so its document is not decoded.
+    """
+
+    default_message = "the document of the object is not application/msgpack"
+
+
+class InvalidMsgpack(HonuError, ValueError):
+    """
+    The msgpack document of an object cannot be decoded.
+    """
+
+    default_message = "could not decode the msgpack document"
+
+
+class MsgpackTrailingData(InvalidMsgpack):
+    """
+    The msgpack document of an object has data after its value.
+    """
+
+    default_message = "the msgpack document has data after its value"
 
 
 ##########################################################################
