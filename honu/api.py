@@ -9,13 +9,15 @@ request and reply: lani by default, and JSON for a type that does not support it
 """
 
 from typing import Any, Self, Protocol
-from dataclasses import dataclass
+from dataclasses import field, dataclass
 from collections.abc import Mapping
 
-from .lani import Decoder, Encoder
+from .lani import Decoder, Encoder, Timestamp
 from .exceptions import ErrorDetail, InvalidReply
 
 __all__ = [
+    "AuthenticateReply",
+    "AuthenticateRequest",
     "CountReply",
     "Decodable",
     "Reply",
@@ -80,6 +82,77 @@ class StatusReply:
             status=decoder.decode_string(),
             uptime=decoder.decode_string(),
             version=decoder.decode_string(),
+        )
+
+
+@dataclass(frozen=True)
+class AuthenticateRequest:
+    """
+    The body of ``POST /v1/authenticate`` and ``POST /v1/db/{db}/authenticate``: the
+    username of a user and the password that the user authenticates with. The
+    password is left out of the repr.
+    """
+
+    username: str
+    password: str = field(repr=False)
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        # Imported here because honu.metadata imports this module.
+        from .metadata import Reader
+
+        reader = Reader(data, "authentication request")
+        return cls(
+            username=reader.string("username", required=True),
+            password=reader.string("password", required=True),
+        )
+
+    def to_json(self) -> dict[str, Any]:
+        return {"username": self.username, "password": self.password}
+
+    def encode_lani(self, encoder: Encoder) -> None:
+        encoder.encode_string(self.username)
+        encoder.encode_string(self.password)
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self:
+        return cls(
+            username=decoder.decode_string(),
+            password=decoder.decode_string(),
+        )
+
+
+@dataclass(frozen=True)
+class AuthenticateReply:
+    """
+    The token that a replica issues to a user that authenticated, and the time that
+    the replica stops accepting it (None for Go's zero time). The token is left out
+    of the repr.
+    """
+
+    token: str = field(repr=False)
+    expires: Timestamp | None = None
+
+    @classmethod
+    def from_json(cls, data: Any) -> Self:  # noqa: ANN401 (any JSON value)
+        # Imported here because honu.metadata imports this module.
+        from .metadata import Reader
+
+        reader = Reader(data, "authentication reply")
+        return cls(
+            token=reader.string("token", required=True),
+            expires=reader.time("expires"),
+        )
+
+    def encode_lani(self, encoder: Encoder) -> None:
+        encoder.encode_string(self.token)
+        encoder.encode_time(self.expires)
+
+    @classmethod
+    def decode_lani(cls, decoder: Decoder) -> Self:
+        return cls(
+            token=decoder.decode_string(),
+            expires=decoder.decode_time(),
         )
 
 

@@ -25,7 +25,15 @@ from collections.abc import Mapping, Callable, Sequence
 import httpx
 import pytest
 
-from honu.api import Reply, CountReply, StatusReply, StreamStatus, RestoreRequest
+from honu.api import (
+    Reply,
+    CountReply,
+    StatusReply,
+    StreamStatus,
+    RestoreRequest,
+    AuthenticateReply,
+    AuthenticateRequest,
+)
 from honu.lani import Decoder, Encoder, Timestamp, marshal, unmarshal
 from honu.objects import Object
 from honu.streams import (
@@ -238,25 +246,13 @@ TYPES: dict[str, Callable[[Any], Any]] = {
     "CountReply": CountReply.from_json,
     "RestoreRequest": RestoreRequest.from_json,
     "StreamStatus": StreamStatus.from_json,
+    "AuthenticateRequest": AuthenticateRequest.from_json,
+    "AuthenticateReply": AuthenticateReply.from_json,
 }
-
-
-# The types in the golden vectors that pyhonu does not have yet: sc-42105 adds them with
-# authentication. Their vectors are not checked until then.
-AUTHENTICATION_TYPES = frozenset(("AuthenticateRequest", "AuthenticateReply"))
 
 
 def types(golden: list[Vector]) -> list[Vector]:
     return [vector for vector in golden if vector.file.startswith("types/")]
-
-
-@pytest.mark.xfail(reason="to be fixed in sc-42105 (authentication)", strict=True)
-def test_golden_authentication_types():
-    """
-    The authentication types are known to these tests. Once sc-42105 adds them, this
-    test passes, which fails the run: remove it and AUTHENTICATION_TYPES.
-    """
-    assert TYPES.keys() >= AUTHENTICATION_TYPES
 
 
 def test_golden_types(golden: list[Vector], subtests: pytest.Subtests):
@@ -264,7 +260,7 @@ def test_golden_types(golden: list[Vector], subtests: pytest.Subtests):
     Each type vector is the frame of the model parsed from its JSON, and decodes to
     the same model.
     """
-    vectors = [v for v in types(golden) if v.type not in AUTHENTICATION_TYPES]
+    vectors = types(golden)
     assert vectors
     assert {vector.type for vector in vectors} <= TYPES.keys()
     for vector in vectors:

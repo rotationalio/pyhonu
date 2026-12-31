@@ -5,7 +5,15 @@ replication to maintain consistency across multiple replicas. The HonuDB is inte
 to store documents and vectors for AI/ML workloads.
 """
 
-from .api import Reply, CountReply, StatusReply, StreamStatus, RestoreRequest
+from .api import (
+    Reply,
+    CountReply,
+    StatusReply,
+    StreamStatus,
+    RestoreRequest,
+    AuthenticateReply,
+    AuthenticateRequest,
+)
 from .dsn import DSN, TLSMode, parse_dsn
 from .lani import Timestamp
 from .mime import detect_mime
@@ -95,6 +103,8 @@ __all__ = [
     "APIError",
     "AsyncClient",
     "AsyncObjectStream",
+    "AuthenticateReply",
+    "AuthenticateRequest",
     "CertificateConflict",
     "CertificateKeyPair",
     "Client",
