@@ -241,8 +241,22 @@ TYPES: dict[str, Callable[[Any], Any]] = {
 }
 
 
+# The types in the golden vectors that pyhonu does not have yet: sc-42105 adds them with
+# authentication. Their vectors are not checked until then.
+AUTHENTICATION_TYPES = frozenset(("AuthenticateRequest", "AuthenticateReply"))
+
+
 def types(golden: list[Vector]) -> list[Vector]:
     return [vector for vector in golden if vector.file.startswith("types/")]
+
+
+@pytest.mark.xfail(reason="to be fixed in sc-42105 (authentication)", strict=True)
+def test_golden_authentication_types():
+    """
+    The authentication types are known to these tests. Once sc-42105 adds them, this
+    test passes, which fails the run: remove it and AUTHENTICATION_TYPES.
+    """
+    assert TYPES.keys() >= AUTHENTICATION_TYPES
 
 
 def test_golden_types(golden: list[Vector], subtests: pytest.Subtests):
@@ -250,7 +264,7 @@ def test_golden_types(golden: list[Vector], subtests: pytest.Subtests):
     Each type vector is the frame of the model parsed from its JSON, and decodes to
     the same model.
     """
-    vectors = types(golden)
+    vectors = [v for v in types(golden) if v.type not in AUTHENTICATION_TYPES]
     assert vectors
     assert {vector.type for vector in vectors} <= TYPES.keys()
     for vector in vectors:
