@@ -2,10 +2,11 @@
 The types that the client sends to and receives from the v1 API of a Honu replica, as
 defined in pkg/api/v1 of rotationalio/honu.
 
-Each reply type decodes itself from JSON with ``from_json``, and encodes and decodes
-itself in lani with ``encode_lani`` and ``decode_lani``. The client's content
-negotiation (see honu.request) uses those methods to choose the format of each
-request and reply: lani by default, and JSON for a type that does not support it.
+Each reply type decodes itself from JSON with ``from_json``, encodes and decodes
+itself in lani with ``encode_lani`` and ``decode_lani``, and in msgpack with
+``to_msgp`` and ``from_msgp`` (see honu.msgp). The client's content negotiation (see
+honu.request) uses those methods to choose the format of each request and reply: lani
+by default, and JSON for a type that does not support the client's format.
 """
 
 from typing import Any, Self, Protocol
@@ -13,6 +14,7 @@ from dataclasses import field, dataclass
 from collections.abc import Mapping
 
 from .lani import Decoder, Encoder, Timestamp
+from .msgp import Signed, encode_timestamp
 from .exceptions import ErrorDetail, InvalidReply
 
 __all__ = [
@@ -71,6 +73,18 @@ class StatusReply:
             version=json_string(data, "version"),
         )
 
+    def to_msgp(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"status": self.status}
+        if self.uptime:
+            data["uptime"] = self.uptime
+        if self.version:
+            data["version"] = self.version
+        return data
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        return cls.from_json(data)
+
     def encode_lani(self, encoder: Encoder) -> None:
         encoder.encode_string(self.status)
         encoder.encode_string(self.uptime)
@@ -110,6 +124,13 @@ class AuthenticateRequest:
     def to_json(self) -> dict[str, Any]:
         return {"username": self.username, "password": self.password}
 
+    def to_msgp(self) -> dict[str, Any]:
+        return self.to_json()
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        return cls.from_json(data)
+
     def encode_lani(self, encoder: Encoder) -> None:
         encoder.encode_string(self.username)
         encoder.encode_string(self.password)
@@ -144,6 +165,20 @@ class AuthenticateReply:
             expires=reader.time("expires"),
         )
 
+    def to_msgp(self) -> dict[str, Any]:
+        return {"token": self.token, "expires": encode_timestamp(self.expires)}
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        # Imported here because honu.metadata imports this module.
+        from .metadata import MsgpReader
+
+        reader = MsgpReader(data, "authentication reply")
+        return cls(
+            token=reader.string("token", required=True),
+            expires=reader.time("expires"),
+        )
+
     def encode_lani(self, encoder: Encoder) -> None:
         encoder.encode_string(self.token)
         encoder.encode_time(self.expires)
@@ -171,6 +206,13 @@ class CountReply:
             raise InvalidReply(f"{InvalidReply.default_message}: expected an object")
 
         return cls(count=json_integer(data, "count", required=True))
+
+    def to_msgp(self) -> dict[str, Any]:
+        return {"count": self.count}
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        return cls.from_json(data)
 
     def encode_lani(self, encoder: Encoder) -> None:
         encoder.encode_uint64(self.count)
@@ -228,6 +270,22 @@ class Reply:
             errors=tuple(details),
         )
 
+    def to_msgp(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"success": self.success}
+        if self.error:
+            data["error"] = self.error
+        if self.errors:
+            data["errors"] = [detail.to_msgp() for detail in self.errors]
+        return data
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        # Go writes a nil detail as nil, which is skipped, as it is in lani.
+        if isinstance(data, Mapping) and isinstance(data.get("errors"), list):
+            errors = [detail for detail in data["errors"] if detail is not None]
+            data = {**data, "errors": errors}
+        return cls.from_json(data)
+
     def encode_lani(self, encoder: Encoder) -> None:
         encoder.encode_bool(self.success)
         encoder.encode_string(self.error)
@@ -262,6 +320,13 @@ class RestoreRequest:
 
     def to_json(self) -> dict[str, Any]:
         return {"version": self.version}
+
+    def to_msgp(self) -> dict[str, Any]:
+        return self.to_json()
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        return cls.from_json(data)
 
     def encode_lani(self, encoder: Encoder) -> None:
         encoder.encode_string(self.version)
@@ -299,6 +364,18 @@ class StreamStatus:
             message=json_string(data, "message"),
             count=json_integer(data, "count"),
         )
+
+    def to_msgp(self) -> dict[str, Any]:
+        # The code is an int in Go, and the count a uint64.
+        data: dict[str, Any] = {"code": Signed(self.code)}
+        if self.message:
+            data["message"] = self.message
+        data["count"] = self.count
+        return data
+
+    @classmethod
+    def from_msgp(cls, data: Any) -> Self:  # noqa: ANN401 (any msgpack value)
+        return cls.from_json(data)
 
     def encode_lani(self, encoder: Encoder) -> None:
         encoder.encode_uint32(self.code)

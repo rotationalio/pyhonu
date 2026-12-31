@@ -9,21 +9,16 @@ by an earlier session, and fail if there is none. To test against a local zip
 instead, set HONU_LANI_GOLDEN to its path.
 """
 
-import io
-import os
-import json
 import base64
-import zipfile
-import warnings
 
 from uuid import UUID
 from typing import Any
-from pathlib import Path
 from dataclasses import dataclass
 from collections.abc import Mapping, Callable, Sequence
 
-import httpx
 import pytest
+
+from golden import Vector, load_golden
 
 from honu.api import (
     Reply,
@@ -61,77 +56,13 @@ from honu.exceptions import ErrorDetail
 GOLDEN_URL = "https://honudb.dev/lani/golden.zip"
 GOLDEN_ENV = "HONU_LANI_GOLDEN"
 
-# The format of the manifest that these tests read.
-GOLDEN_FORMAT = 1
-
-
-@dataclass(frozen=True)
-class Vector:
-    """
-    One golden vector: the encoding of a value of a type, with the value as JSON.
-    The decoded value is the value that decoding returns, if it is not the value.
-    """
-
-    name: str
-    type: str
-    file: str
-    description: str
-    value: Any
-    decoded: Any
-    data: bytes
-
 
 @pytest.fixture(scope="session")
 def golden(pytestconfig: pytest.Config) -> list[Vector]:
     """
     Returns the golden vectors, from HONU_LANI_GOLDEN, a download, or the cache.
     """
-    if path := os.environ.get(GOLDEN_ENV):
-        return read_golden(Path(path).read_bytes())
-
-    cached = pytestconfig.cache.mkdir("lani-golden") / "golden.zip"
-    try:
-        reply = httpx.get(GOLDEN_URL, follow_redirects=True, timeout=30)
-        reply.raise_for_status()
-    except httpx.HTTPError as err:
-        if not cached.exists():
-            pytest.fail(f"could not download {GOLDEN_URL} and none is cached: {err}")
-        warnings.warn(
-            f"could not download {GOLDEN_URL}, so the cached copy is used: {err}",
-            stacklevel=1,
-        )
-        return read_golden(cached.read_bytes())
-
-    vectors = read_golden(reply.content)
-    cached.write_bytes(reply.content)
-    return vectors
-
-
-def read_golden(data: bytes) -> list[Vector]:
-    """
-    Returns the vectors of a golden zip, read in memory, after checking that its
-    manifest has the format these tests read.
-    """
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        manifest = json.loads(archive.read("manifest.json"))
-        if manifest.get("format") != GOLDEN_FORMAT:
-            pytest.fail(
-                f"the golden manifest has format {manifest.get('format')!r}, but "
-                f"these tests read format {GOLDEN_FORMAT}"
-            )
-
-        return [
-            Vector(
-                name=vector["name"],
-                type=vector["type"],
-                file=vector["file"],
-                description=vector["description"],
-                value=vector["value"],
-                decoded=vector.get("decoded", vector["value"]),
-                data=archive.read(vector["file"]),
-            )
-            for vector in manifest["vectors"]
-        ]
+    return load_golden(pytestconfig, GOLDEN_URL, GOLDEN_ENV, "lani-golden")
 
 
 def parse_time(value: str | None) -> Timestamp | None:

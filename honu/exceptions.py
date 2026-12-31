@@ -439,6 +439,9 @@ class ErrorDetail:
     field: str
     error: str
 
+    def to_msgp(self) -> dict[str, str]:
+        return {"field": self.field, "error": self.error}
+
     def encode_lani(self, encoder: "Encoder") -> None:
         encoder.encode_string(self.field)
         encoder.encode_string(self.error)

@@ -1251,6 +1251,19 @@ class Reader:
         return value
 
 
+class MsgpReader(Reader):
+    """
+    Reads the fields of a map decoded from msgpack by honu.msgp.unpack, in which a
+    time is already a Timestamp, or None for Go's zero time.
+    """
+
+    def time(self, key: str) -> Timestamp | None:
+        value = self.value(key)
+        if value is not None and not isinstance(value, Timestamp):
+            raise self.error(key, "must be a time")
+        return value
+
+
 class HeaderReader:
     """
     Reads the headers of a reply, raising InvalidReply, which names the header, if a
