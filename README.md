@@ -203,6 +203,77 @@ with honu.Client("honu://admin:honudb@localhost/reef?tlsmode=disable") as client
 
 `retrieve_version` raises `honu.NotFound` for a version that was never stored, and `honu.Deleted` for a deleted object. `restore_version` raises `honu.NotFound` for a missing version and `honu.Deleted` for a deleted object.
 
+### Indexes
+
+An index finds objects by the value of a field in their documents. A `UNIQUE` index allows each value once, and an `INDEX` allows objects to share a value. A collection with indexes stores only JSON and msgpack documents.
+
+```python
+from datetime import UTC, datetime
+
+import honu
+
+from honu import Field, FieldType, Index, IndexType
+
+with honu.Client("honu://admin:honudb@localhost/reef?tlsmode=disable") as client:
+    client.create_collection("turtles")
+
+    # Create indexes; the replica fills them from the objects already stored
+    client.create_index(
+        "turtles", Index("tag", IndexType.UNIQUE, Field("tag", FieldType.STRING))
+    )
+    client.create_index(
+        "turtles", Index("length", IndexType.INDEX, Field("length", FieldType.INT))
+    )
+    client.create_index(
+        "turtles", Index("seen", IndexType.INDEX, Field("seen", FieldType.TIME))
+    )
+
+    client.create_object(
+        "turtles",
+        b'{"tag": "green", "length": 95, "seen": "2026-12-15T00:00:00Z"}',
+    )
+
+    # The one object with a value in a UNIQUE index, or honu.NotFound
+    turtle = client.lookup_unique("turtles", "tag", "green")
+
+    # An exact value, a prefix, or a range
+    client.query_index("turtles", "length", value=95)
+    client.query_index("turtles", "tag", prefix="gr")
+    for obj in client.query_index("turtles", "length", start=90, end=180):
+        print(obj.metadata.object_id, obj.data)
+
+    # Every turtle seen since a time, without the documents
+    since = datetime(2026, 12, 14, tzinfo=UTC)
+    client.query_index("turtles", "seen", start=since, data=False)
+
+    for index in client.list_indexes("turtles"):
+        print(index.name, index.type)
+    print(client.retrieve_index("turtles", "tag").field)
+
+    # Rebuild one index or all of them, then drop an index
+    client.reindex("turtles", "tag")
+    client.reindex("turtles")
+    client.delete_index("turtles", "length")
+```
+
+`query_index` streams its results in order of value, then of object ID, and behaves as the lists above do: the request is sent when the iteration starts, and stopping early closes the stream. Give one kind of match, or none for every object in the index:
+
+| Match | Returns the objects whose field |
+| --- | --- |
+| `value=v` | is `v` |
+| `prefix=p` | starts with `p`, for `STRING` and `BLOB` fields |
+| `start=s, end=e` | is at least `s` and less than `e`; leave either out to leave that end open |
+
+A value is a `str`, `bytes`, `int`, `float`, `bool`, `datetime` with a time zone, `honu.Timestamp`, or `uuid.UUID`, and must suit the type of the field. A ULID is a `str`.
+
+An index cannot be changed: `update_index` accepts only an update that changes nothing. To change one, delete it and create it again. The replica reports these errors:
+
+| Error | When |
+| --- | --- |
+| `honu.AlreadyExists` | A write, or a new `UNIQUE` index over stored objects, would repeat a unique value. A new index is then not created. |
+| `honu.NotFound` | The index or the collection does not exist, or no object has the value of a lookup. |
+| `honu.APIError` | The request is invalid (400), such as an index name that is taken, a change to an index, or a value that does not suit the field. A write of a document that is not JSON or msgpack is a 415, and of one whose value does not suit an index is a 422. |
+
 ### Msgpack documents
 
 Msgpack is a space efficient binary encoding of JSON data that can be indexed on Honu and is generally a better choice for database storage than raw JSON. `honu.encode_msgpack` returns the document and its MIME type, which you can pass straight to `create_object` or `update_object`. `honu.decode_msgpack` decodes the document of a retrieved or listed object:
