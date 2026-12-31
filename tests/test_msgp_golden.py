@@ -74,15 +74,12 @@ def golden(pytestconfig: pytest.Config) -> list[Vector]:
     return load_golden(pytestconfig, GOLDEN_URL, GOLDEN_ENV, "msgpack-golden")
 
 
-# TODO: remove this xfail when sc-42524 publishes the msgpack golden vectors.
-@pytest.mark.xfail(reason="sc-42524 has not published the msgpack golden vectors")
 def test_golden_types(golden: list[Vector], subtests: pytest.Subtests):
     """
     Each type vector is the encoding of the model parsed from its JSON, and decodes
-    to the same model.
+    to the same model. Every type has vectors, so no codec goes unchecked.
     """
-    assert golden
-    assert {vector.type for vector in golden} <= TYPES.keys()
+    assert {vector.type for vector in golden} == TYPES.keys()
     for vector in golden:
         with subtests.test(vector.name, description=vector.description):
             parse = TYPES[vector.type]
