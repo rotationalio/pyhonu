@@ -516,7 +516,7 @@ HONU_LANI_GOLDEN=path/to/golden.zip uv run pytest tests/lani/test_golden.py
 
 ### Msgpack golden vectors
 
-`tests/test_msgp_golden.py` checks the msgpack codec of the API and metadata types against golden vectors that Honu will publish at `https://honudb.dev/msgpack/golden.zip`. The test is marked as an expected failure until they are published. To test against a local zip, set `HONU_MSGPACK_GOLDEN` to its path:
+`tests/test_msgp_golden.py` checks the msgpack codec of the API and metadata types against [golden vectors](https://honudb.dev/msgpack/golden.zip) that Honu generates from its Go types, with a subtest for each vector. The tests download and cache them as they do the lani vectors. To test against a local zip, set `HONU_MSGPACK_GOLDEN` to its path:
 
 ```bash
 HONU_MSGPACK_GOLDEN=path/to/golden.zip uv run pytest tests/test_msgp_golden.py
