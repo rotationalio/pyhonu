@@ -11,6 +11,9 @@ Start the replicas and run the tests with::
 HONU_TEST_HOST and HONU_TEST_CERTS change the replicas' host (localhost) and the
 folder of the certificates that scripts/devcerts.sh wrote (tmp/honudb/certs).
 
+The clients authenticate as the admin user that docker-compose.yaml creates on each
+replica.
+
 A new replica has no databases, so the clients' DSNs name the test database,
 pyhonutest, which is created on each replica once per test session, as pkg/honutest
 does in Go.
@@ -36,6 +39,10 @@ CERTS = Path(os.environ.get("HONU_TEST_CERTS", ROOT / "tmp" / "honudb" / "certs"
 
 CA = str(CERTS / "ca.pem")
 CHAIN = str(CERTS / "client.pem")
+
+# The admin user that docker-compose.yaml creates on every test replica.
+USERNAME = "admin"
+PASSWORD = "pyhonu-integration"
 
 # The database that the clients of the tests use, which the database fixture creates.
 DATABASE = "pyhonutest"
@@ -85,6 +92,8 @@ class Replica:
             format=self.format,
             tls_ca_cert=self.tls_ca_cert,
             tls_chain=self.tls_chain,
+            username=USERNAME,
+            password=PASSWORD,
         )
 
     def async_client(self, database: str = DATABASE) -> AsyncClient:
@@ -98,6 +107,8 @@ class Replica:
             format=self.format,
             tls_ca_cert=self.tls_ca_cert,
             tls_chain=self.tls_chain,
+            username=USERNAME,
+            password=PASSWORD,
         )
 
 

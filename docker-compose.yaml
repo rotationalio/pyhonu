@@ -6,6 +6,10 @@
 # (ignored by git), next to tmp/honudb/certs, where scripts/devcerts.sh writes its
 # certificates. A new replica has no databases until one is created.
 #
+# Every request except the status needs a user. A replica with no users creates an
+# admin user: admin with the password honudb, unless HONU_AUTH_ADMIN_USERNAME and
+# HONU_AUTH_ADMIN_PASSWORD are set. These are for development only.
+#
 # The replica serves cleartext HTTP/2 by default. To serve TLS, set HONU_TLS_CHAIN_PATH
 # to the certificate chain that scripts/devcerts.sh generates, and set
 # HONU_TLS_VERIFY_CLIENTS=true to also require client certificates (mutual TLS).
@@ -20,7 +24,7 @@
 
 # The settings that the integration replicas share.
 x-integration: &integration
-  image: rotationalio/honu:${HONU_VERSION:-v0.8.1}
+  image: rotationalio/honu:${HONU_VERSION:-v0.9.0}
   profiles: [integration]
   tmpfs:
     - /var/lib/honu
@@ -33,10 +37,12 @@ x-integration-environment: &integration-environment
   HONU_LOG_LEVEL: ${HONU_LOG_LEVEL:-info}
   HONU_CONSOLE_LOG: "true"
   HONU_DATA_DIR: /var/lib/honu
+  HONU_AUTH_ADMIN_USERNAME: admin
+  HONU_AUTH_ADMIN_PASSWORD: pyhonu-integration
 
 services:
   honudb:
-    image: rotationalio/honu:${HONU_VERSION:-v0.8.1}
+    image: rotationalio/honu:${HONU_VERSION:-v0.9.0}
     ports:
       - "127.0.0.1:3264:3264"
     environment:
@@ -46,6 +52,8 @@ services:
       HONU_LOG_LEVEL: ${HONU_LOG_LEVEL:-info}
       HONU_CONSOLE_LOG: "true"
       HONU_DATA_DIR: /data/data
+      HONU_AUTH_ADMIN_USERNAME: ${HONU_AUTH_ADMIN_USERNAME:-admin}
+      HONU_AUTH_ADMIN_PASSWORD: ${HONU_AUTH_ADMIN_PASSWORD:-honudb}
       HONU_TLS_CHAIN_PATH: ${HONU_TLS_CHAIN_PATH:-}
       HONU_TLS_VERIFY_CLIENTS: ${HONU_TLS_VERIFY_CLIENTS:-false}
     volumes:
