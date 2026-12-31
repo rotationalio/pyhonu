@@ -1,5 +1,6 @@
 from enum import IntEnum, StrEnum
 from typing import NamedTuple, cast
+from pathlib import Path
 from datetime import UTC, datetime, timezone, timedelta
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -22,6 +23,10 @@ from honu import (
 )
 
 MSGPACK = "application/msgpack"
+
+# The document that the Go client's EncodeMsgpack wrote for the Duck of
+# testdata/msgpack/generate.
+GO_DOCUMENT = Path(__file__).parent / "testdata" / "msgpack" / "mallard.msgpack"
 
 
 class Point(NamedTuple):
@@ -181,3 +186,18 @@ def test_decode_mime(mime: str):
 def test_decode_errors(obj: Object, error: type[HonuError]):
     with pytest.raises(error):
         decode_msgpack(obj)
+
+
+def test_decode_go_document():
+    assert decode_msgpack(document(GO_DOCUMENT.read_bytes())) == {
+        "name": "mallard",
+        "wingspan": 0.95,
+        # Go wrote 123456789 nanoseconds; a datetime holds the microseconds.
+        "banded": datetime(2026, 4, 12, 7, 30, 0, 123456, UTC),
+        # The zero time of Go.
+        "released": datetime(1, 1, 1, tzinfo=UTC),
+        "tags": ["dabbling", "migratory"],
+        "sightings": {"pond": 12},
+        "ring": b"\x00\xff",
+        "nest": {"eggs": 9, "occupied": True},
+    }
