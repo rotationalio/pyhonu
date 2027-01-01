@@ -1,0 +1,67 @@
+"""
+Streamed lists with the blocking client. Lists of objects and versions have no
+pages: each item is yielded as it arrives from the replica.
+
+    uv run python examples/blocking/streams.py
+
+Connects to the local replica of docker compose unless HONU_DSN names another one.
+The DSN must name a database, which is created if it does not exist. The example
+drops its collection when it is done.
+"""
+
+import os
+
+from contextlib import suppress
+
+import honu
+
+DSN = os.environ.get("HONU_DSN", "honu://admin:honudb@localhost/reef?tlsmode=disable")
+COLLECTION = "streams"
+COUNT = 50
+
+
+def streams(client: honu.Client) -> None:
+    ids = [
+        client.create_object(COLLECTION, f"duck {i}".encode()).object_id
+        for i in range(COUNT)
+    ]
+
+    # Metadata fields are optional, but the replica sets this on a write
+    first_id = ids[0]
+    assert first_id
+
+    # The request is sent when the loop starts
+    total = sum(1 for _ in client.list_objects(COLLECTION))
+    print("listed", total, "objects")
+
+    # Stop early: leaving the with block closes the stream
+    with client.list_objects(COLLECTION) as objects:
+        first = next(objects)
+    print("first object:", first.data.decode())
+
+    client.update_object(COLLECTION, first_id, b"duck 0, banded")
+    for obj in client.list_versions(COLLECTION, first_id):
+        assert obj.metadata.version
+        print("version", obj.metadata.version.scalar, obj.data.decode())
+
+
+def main() -> None:
+    with honu.Client(DSN) as client:
+        client.wait_for_ready(timeout=30)
+
+        # Create the database and collection, ignoring the error if either is
+        # left from an earlier run. Other errors are still raised.
+        with suppress(honu.AlreadyExists):
+            client.create_database(honu.parse_dsn(DSN).database)
+
+        with suppress(honu.AlreadyExists):
+            client.create_collection(COLLECTION)
+
+        try:
+            streams(client)
+        finally:
+            client.delete_collection(COLLECTION)
+
+
+if __name__ == "__main__":
+    main()
