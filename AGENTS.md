@@ -73,6 +73,8 @@ objects.
   `readable-prose` skill if your agent has it.
 - Put developer documentation (general instructions, information, and setup) in
   `README.md`.
+- User documentation is on https://honudb.dev (`docs/` in rotationalio/honu). When
+  a change affects users, update it there and any matching script in `examples/`.
 
 ## PR Instructions
 
