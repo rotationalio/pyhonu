@@ -7,11 +7,15 @@ import os
 import sys
 import subprocess
 
+from urllib.parse import quote
+
 import pytest
 
 from integration.conftest import (
+    TLS,
     HOST,
     ROOT,
+    MUTUAL,
     PASSWORD,
     USERNAME,
     CLEARTEXT,
@@ -26,12 +30,18 @@ DATABASE = "pyhonu-examples"
 
 def example_dsn(replica: Replica) -> str:
     """
-    Returns the DSN of the replica with the credentials of its admin user.
+    Returns the DSN of the replica with the credentials of its admin user and the
+    certificates that connect to it.
     """
-    return (
+    dsn = (
         f"honu://{USERNAME}:{PASSWORD}@{HOST}:{replica.port}/{DATABASE}"
         f"?tlsmode={replica.tlsmode}&timeout=10s"
     )
+    if replica.tls_ca_cert:
+        dsn += f"&tlscacert={quote(replica.tls_ca_cert)}"
+    if replica.tls_chain:
+        dsn += f"&tlschain={quote(replica.tls_chain)}"
+    return dsn
 
 
 def run_example(name: str, dsn: str) -> str:
@@ -80,3 +90,19 @@ def test_example(name: str, expected: list[str], replicas_ready: None) -> None:
         output = run_example(name, example_dsn(CLEARTEXT))
         for text in expected:
             assert text in output
+
+
+@pytest.mark.parametrize(
+    "name, replica",
+    [
+        pytest.param("blocking/tls.py", TLS, id="blocking-tls"),
+        pytest.param("async/tls.py", TLS, id="async-tls"),
+        pytest.param("blocking/mtls.py", MUTUAL, id="blocking-mtls"),
+        pytest.param("async/mtls.py", MUTUAL, id="async-mtls"),
+    ],
+)
+def test_tls_example(name: str, replica: Replica, replicas_ready: None) -> None:
+    output = run_example(name, example_dsn(replica))
+    assert f"connected with tlsmode {replica.tlsmode}\n" in output
+    assert "replica status: ok" in output
+    assert "databases: " in output
