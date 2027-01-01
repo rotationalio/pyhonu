@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "honudb"
-version = "0.2.0"
+version = "1.0.0"
 description = "Python driver and API client for the Honu replicated database."
 readme = "README.md"
 license = "BSD-3-Clause"
@@ -14,7 +14,7 @@ maintainers = [{ name = "Rotational Labs", email = "support@rotational.io" }]
 requires-python = ">=3.12"
 keywords = ["honudb", "database driver", "replicated database", "api client"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Natural Language :: English",
     "Operating System :: OS Independent",
@@ -38,7 +38,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://honudb.dev"
-Documentation = "https://honudb.dev"
+Documentation = "https://honudb.dev/user-guide/python/"
 Source = "https://github.com/rotationalio/pyhonu"
 Tracker = "https://github.com/rotationalio/pyhonu/issues"
 
