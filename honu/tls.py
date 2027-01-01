@@ -1,6 +1,6 @@
 """
 Configure TLS for the client, as the Go client does (see pkg/client/transport.go in
-rotationalio/honu and https://honudb.dev/client/).
+rotationalio/honu and https://honudb.dev/user-guide/connecting/).
 
 Every TLS mode except disable uses TLS 1.3 or later:
 

@@ -1,6 +1,6 @@
 """
 Locate the certificates that the client uses for TLS, as the Go client does (see
-pkg/client/certs.go in rotationalio/honu and https://honudb.dev/client/).
+pkg/client/certs.go in rotationalio/honu and https://honudb.dev/user-guide/connecting/).
 
 The certificates can be given as keyword arguments of the client, as DSN options, or
 as environment variables, so that a deployed program can be configured without code
